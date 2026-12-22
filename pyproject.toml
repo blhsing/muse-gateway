@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[project]
+name = "muse-gateway"
+version = "0.1.0"
+description = "Local OpenAI Responses and Anthropic Messages gateway for Muse"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+    "muse-sdk @ git+https://github.com/blhsing/muse-sdk.git@45ce56b",
+    "jsonschema>=4.23,<5",
+    "filelock>=3.16,<4",
+]
+
+[project.scripts]
+muse-gateway = "muse_gateway.cli:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/muse_gateway"]

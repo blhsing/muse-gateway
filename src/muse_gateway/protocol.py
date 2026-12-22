@@ -1,0 +1,379 @@
+"""Wire format normalization, explicit action envelopes, and response events."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+
+import jsonschema
+from cryptography.fernet import Fernet, InvalidToken
+
+MODEL = "muse-spark-1.3"
+CONTEXT = 1_048_576
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+class RequestError(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def uid(prefix):
+    return prefix + uuid.uuid4().hex
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def count(value):
+    return max(1, (len(canonical(value).encode("utf-8")) + 3) // 4)
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str = ""
+    schema: dict = field(default_factory=dict)
+    custom: bool = False
+    namespace: str | None = None
+
+    @property
+    def qualified(self):
+        return f"{self.namespace}.{self.name}" if self.namespace else self.name
+
+
+@dataclass
+class Request:
+    api: str
+    model: str
+    system: object
+    items: list
+    tools: list[Tool]
+    session: str | None
+    effort: str | None
+    stream: bool
+    required: bool = False
+    forced: str | None = None
+    parallel: bool = True
+    compact: bool = False
+    images: list = field(default_factory=list)
+
+    def prefix(self):
+        return canonical({"protocol": 1, "system": self.system,
+                          "tools": [vars(t) for t in self.tools],
+                          "required": self.required, "forced": self.forced,
+                          "parallel": self.parallel})
+
+    def prompt(self, items=None, correction=False):
+        transcript = self.items if items is None else items
+        if self.compact:
+            instruction = ("Summarize the transcript for a continuation. Preserve the user goal, "
+                           "decisions, exact completed tool actions, actual results and remaining work. "
+                           "Return only the summary.")
+        elif self.tools:
+            instruction = (
+                "You are the inference backend for the caller. Return exactly one JSON object. "
+                "If further work is needed, return {\"tool_calls\":[{\"name\":\"listed name\","
+                "\"arguments\":{}}]}. For custom tools, provide the complete input string in "
+                "arguments.input. For a JavaScript exec tool use its offered code API, not bare shell text. "
+                "The caller executes tools; do not perform caller work in your own workspace. "
+                "Use actual tool results to choose the next action. Include optional commentary alongside "
+                "tool_calls or final. A progress announcement alone is not a final outcome. "
+                "Once answered, completed with evidence, or blocked by a concrete dependency, return "
+                "{\"outcome\":\"answered|completed|blocked\",\"final\":\"user-facing result\"}, "
+                "choosing one outcome. Follow the provided tool choice and tool schemas."
+            )
+        else:
+            instruction = "Answer the caller's latest message using the supplied conversation."
+        if correction:
+            instruction += " The previous reply failed validation. Return a valid action or explicit outcome now."
+        prefix = self.prefix() + "\n" if items is None else ""
+        return instruction + "\n" + prefix + "[Caller transcript]\n" + canonical(transcript)
+
+
+def tools_from(definitions, api, namespace=None):
+    tools = []
+    for definition in definitions or []:
+        if definition.get("type") == "namespace":
+            tools.extend(tools_from(definition.get("tools"), api, definition["name"]))
+            continue
+        kind = definition.get("type", "function")
+        if kind not in ("function", "custom"):
+            # Unsupported hosted tools must not be advertised as callable.
+            continue
+        spec = definition.get("function", definition)
+        if not spec.get("name"):
+            raise RequestError("Tool requires a name")
+        desc = spec.get("description", "")
+        if kind == "custom" and spec["name"] == "exec" and len(desc) > 24000:
+            desc = desc[:16000] + "\nDiscover deferred tool schemas through ALL_TOOLS using exec."
+        tools.append(Tool(spec["name"], desc, spec.get("parameters", spec.get("input_schema", {})),
+                          kind == "custom", namespace))
+    return tools
+
+
+def _content(content, images):
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    if not isinstance(content, list):
+        return content
+    parts = []
+    for item in content:
+        if not isinstance(item, dict):
+            parts.append(item)
+            continue
+        kind = item.get("type")
+        if kind in ("input_image", "image"):
+            source = item.get("image_url") or item.get("source", {})
+            if isinstance(source, dict):
+                if source.get("type") == "base64":
+                    source = f"data:{source['media_type']};base64,{source['data']}"
+                else:
+                    source = source.get("url")
+            if not isinstance(source, str):
+                raise RequestError("Unsupported image source")
+            # Explicitly reject network fetches. Callers may pass inline data.
+            if not source.startswith("data:image/"):
+                raise RequestError("Only inline base64 images are supported")
+            images.append(source)
+            parts.append({"type": "text", "text": f"[Attached image {len(images)}]"})
+        elif kind in ("input_text", "output_text", "text"):
+            parts.append({"type": "text", "text": item.get("text", "")})
+        else:
+            parts.append(item)
+    return parts
+
+
+def checkpoint_cipher(token):
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(token.encode()).digest()))
+
+
+def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
+    headers = headers or {}
+    if not isinstance(body, dict):
+        raise RequestError("Expected a JSON object")
+    model = body.get("model", MODEL)
+    if model not in (MODEL, "muse", MODEL + "[1m]"):
+        raise RequestError("Unknown model", 404)
+    images = []
+    items = []
+    if api == "responses":
+        if body.get("previous_response_id"):
+            raise RequestError("Supply the full conversation input; previous_response_id is unsupported")
+        raw = body.get("input", [])
+        if isinstance(raw, str):
+            raw = [{"role": "user", "content": raw}]
+        if raw and raw[-1].get("type") == "compaction_trigger":
+            compact = True
+        for item in raw:
+            kind = item.get("type", "message")
+            if kind == "message":
+                if item.get("phase") == "commentary":
+                    continue
+                items.append({"role": item["role"], "content": _content(item.get("content", ""), images)})
+            elif kind in ("function_call", "custom_tool_call"):
+                arguments = item.get("arguments", item.get("input", ""))
+                if kind == "custom_tool_call":
+                    arguments = {"input": arguments}
+                elif isinstance(arguments, str):
+                    arguments = json.loads(arguments)
+                items.append({"role": "assistant", "call": {"name": item["name"],
+                              "namespace": item.get("namespace"), "id": item["call_id"],
+                              "arguments": arguments}})
+            elif kind in ("function_call_output", "custom_tool_call_output"):
+                items.append({"role": "tool", "id": item["call_id"], "output": item.get("output", "")})
+            elif kind in ("compaction", "compaction_summary"):
+                encoded = item.get("encrypted_content", "")
+                if checkpoint_token and encoded.startswith("muse-gateway-v1:"):
+                    try:
+                        summary = checkpoint_cipher(checkpoint_token).decrypt(
+                            encoded.removeprefix("muse-gateway-v1:").encode()).decode()
+                    except (InvalidToken, UnicodeError):
+                        raise RequestError("Invalid local compaction checkpoint")
+                    items.append({"role": "assistant", "content": _content(summary, images)})
+                elif item.get("summary"):
+                    items.append({"role": "assistant", "content": item["summary"]})
+        system = body.get("instructions", "")
+        effort = (body.get("reasoning") or {}).get("effort")
+        session = headers.get("session_id") or headers.get("x-session-id") or body.get("prompt_cache_key")
+    else:
+        for message in body.get("messages", []):
+            role, content = message["role"], message.get("content", "")
+            if isinstance(content, str):
+                items.append({"role": role, "content": _content(content, images)})
+                continue
+            for part in content:
+                kind = part.get("type")
+                if kind == "tool_use":
+                    items.append({"role": "assistant", "call": {"name": part["name"], "namespace": None,
+                                  "id": part["id"], "arguments": part.get("input", {})}})
+                elif kind == "tool_result":
+                    items.append({"role": "tool", "id": part["tool_use_id"],
+                                  "output": _content(part.get("content", ""), images)})
+                elif kind not in ("thinking", "redacted_thinking"):
+                    items.append({"role": role, "content": _content([part], images)})
+        system = body.get("system", "")
+        effort = (body.get("output_config") or {}).get("effort")
+        metadata = (body.get("metadata") or {}).get("user_id")
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                metadata = None
+        session = metadata.get("session_id") if isinstance(metadata, dict) else None
+        session = session or headers.get("x-session-id")
+    if effort is not None and effort not in EFFORTS:
+        raise RequestError(f"Reasoning effort must be one of {', '.join(EFFORTS)}")
+    tools = tools_from(body.get("tools"), api)
+    choice = body.get("tool_choice", "auto")
+    forced = None
+    parallel = body.get("parallel_tool_calls", True)
+    if isinstance(choice, dict):
+        parallel = parallel and not choice.get("disable_parallel_tool_use", False)
+        kind = choice.get("type")
+        if kind in ("function", "custom", "tool"):
+            forced = choice.get("name") or (choice.get("function") or {}).get("name")
+        choice = kind
+    if choice == "none" or compact:
+        tools = []
+    if not compact and (choice in ("required", "any") or forced) and not tools:
+        raise RequestError("No supported tools are offered")
+    if not items and not system:
+        raise RequestError("No conversation input")
+    return Request(api, model, system, items, tools, str(session) if session else None,
+                   effort, bool(body.get("stream")), bool(forced or choice in ("required", "any")),
+                   forced, parallel, compact, images)
+
+
+@dataclass
+class Outcome:
+    text: str = ""
+    calls: list = field(default_factory=list)
+    commentary: str = ""
+
+
+def envelope(text):
+    text = text.strip()
+    match = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", text, re.DOTALL | re.I)
+    if match:
+        text = match.group(1)
+    try:
+        obj = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def validate(text, request):
+    if not request.tools or request.compact:
+        if not text.strip() or (request.compact and len(text) > 32000):
+            raise ValueError("Empty reply")
+        return Outcome(text=text)
+    obj = envelope(text)
+    if obj is None or not isinstance(obj.get("commentary", ""), str):
+        raise ValueError("Missing explicit action or outcome")
+    commentary = obj.get("commentary", "")
+    if set(obj) <= {"tool_calls", "tool_call", "commentary"}:
+        calls = obj.get("tool_calls", [obj["tool_call"]] if "tool_call" in obj else None)
+        if not isinstance(calls, list) or not calls or (not request.parallel and len(calls) != 1):
+            raise ValueError("Invalid parallel tool calls")
+        result = []
+        for call in calls:
+            if not isinstance(call, dict):
+                raise ValueError("Invalid tool call")
+            function = call.get("function", call)
+            name = function.get("name")
+            matches = [t for t in request.tools if t.qualified == name or t.name == name]
+            if len(matches) != 1:
+                raise ValueError("Unknown or ambiguous tool")
+            tool = matches[0]
+            if request.forced and request.forced not in (tool.name, tool.qualified):
+                raise ValueError("Required tool was not called")
+            args = function.get("arguments", call.get("input"))
+            if isinstance(args, str):
+                args = {"input": args} if tool.custom else json.loads(args)
+            if not isinstance(args, dict):
+                raise ValueError("Tool arguments must be an object")
+            if tool.custom:
+                if not isinstance(args.get("input"), str):
+                    raise ValueError("Custom tool input must be a string")
+            elif tool.schema:
+                jsonschema.validate(args, tool.schema)
+            result.append({"name": tool.name, "namespace": tool.namespace,
+                           "custom": tool.custom, "id": uid("call_"), "arguments": args})
+        return Outcome(calls=result, commentary=commentary)
+    if (not request.required and set(obj) <= {"outcome", "final", "commentary"}
+            and obj.get("outcome") in ("answered", "completed", "blocked")
+            and isinstance(obj.get("final"), str) and obj["final"].strip()):
+        return Outcome(text=obj["final"], commentary=commentary)
+    raise ValueError("Missing valid action or explicit terminal outcome")
+
+
+def transcript_output(outcome, api):
+    result = []
+    if api == "messages" and outcome.commentary:
+        result.append({"role": "assistant", "content": [{"type": "text", "text": outcome.commentary}]})
+    if outcome.calls:
+        for call in outcome.calls:
+            result.append({"role": "assistant", "call": {key: call[key]
+                           for key in ("name", "namespace", "id", "arguments")}})
+    else:
+        content = [{"type": "text", "text": outcome.text}]
+        result.append({"role": "assistant", "content": content})
+    return result
+
+
+def response_object(request, outcome, input_tokens, output_tokens, response_id=None, checkpoint_token=None):
+    response_id = response_id or uid("resp_")
+    output = []
+    def message(text, phase):
+        return {"id": uid("msg_"), "type": "message", "role": "assistant", "status": "completed",
+                "phase": phase, "content": [{"type": "output_text", "text": text, "annotations": []}]}
+    if outcome.commentary and not request.compact:
+        output.append(message(outcome.commentary, "commentary"))
+    if request.compact:
+        if not checkpoint_token:
+            raise ValueError("Compaction requires a local checkpoint key")
+        encrypted = checkpoint_cipher(checkpoint_token).encrypt(outcome.text.encode()).decode()
+        output.append({"id": uid("cmp_"), "type": "compaction",
+                       "encrypted_content": "muse-gateway-v1:" + encrypted})
+    elif outcome.calls:
+        for call in outcome.calls:
+            item = {"id": uid("fc_"), "type": "custom_tool_call" if call["custom"] else "function_call",
+                    "call_id": call["id"], "name": call["name"], "status": "completed"}
+            if call["namespace"]:
+                item["namespace"] = call["namespace"]
+            if call["custom"]:
+                item["input"] = call["arguments"]["input"]
+            else:
+                item["arguments"] = canonical(call["arguments"])
+            output.append(item)
+    else:
+        output.append(message(outcome.text, "final_answer"))
+    return {"id": response_id, "object": "response", "status": "completed", "created_at": int(time.time()),
+            "model": request.model, "output": output, "error": None, "incomplete_details": None,
+            "usage": {"input_tokens": input_tokens, "input_tokens_details": {"cached_tokens": 0},
+                      "output_tokens": output_tokens, "output_tokens_details": {"reasoning_tokens": 0},
+                      "total_tokens": input_tokens + output_tokens},
+            "parallel_tool_calls": request.parallel, "tool_choice": "auto", "tools": []}
+
+
+def message_object(request, outcome, input_tokens, output_tokens, message_id=None):
+    content = []
+    if outcome.commentary:
+        content.append({"type": "text", "text": outcome.commentary})
+    if outcome.calls:
+        for call in outcome.calls:
+            content.append({"type": "tool_use", "id": call["id"], "name": call["name"], "input": call["arguments"]})
+    else:
+        content.append({"type": "text", "text": outcome.text})
+    return {"id": message_id or uid("msg_"), "type": "message", "role": "assistant", "model": request.model,
+            "content": content, "stop_reason": "tool_use" if outcome.calls else "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens,
+                      "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}

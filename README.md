@@ -1,0 +1,54 @@
+# Muse Gateway
+
+Run Codex or Claude Code against your own Muse account, using [muse-sdk](https://github.com/blhsing/muse-sdk) for direct sign-in and native communication.
+
+## Install and run
+
+Install Python 3.10+ and Git. With [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv tool install git+https://github.com/blhsing/muse-gateway.git
+muse-gateway login --profile personal
+muse-gateway codex
+```
+
+Or, with Claude Code already installed:
+
+```sh
+muse-gateway claude
+```
+
+The launchers start a loopback-only gateway, set process-scoped provider configuration, run the existing client, and shut down the gateway when the client exits. Pass client arguments after `--`, for example `muse-gateway codex -- exec "List the files in this directory"`. Use `--profile personal` before the separator to select a particular account. With multiple signed-in profiles, the gateway uses available quota and maintains conversation affinity.
+
+You can also install with `python -m pip install git+https://github.com/blhsing/muse-gateway.git`.
+
+## Run a shared local endpoint
+
+```sh
+muse-gateway serve --port 8765
+muse-gateway setup codex
+muse-gateway setup claude
+```
+
+The setup commands display the provider configuration for the running gateway. Use the value from `muse-gateway token` as the local API credential. The service binds exclusively to 127.0.0.1 and exposes:
+
+- `GET /v1/models`
+- `POST /v1/responses` (OpenAI Responses)
+- `POST /v1/responses/compact`
+- `POST /v1/messages` (Anthropic Messages)
+- `POST /v1/messages/count_tokens`
+
+Use model `muse-spark-1.3` with the HTTP Responses or Messages wire protocol. HTTP streaming uses SSE. Codex is configured for HTTP instead of WebSocket transport. Reasoning effort supports low, medium, high, xhigh, and max. Usage counts are local estimates. Native Muse requests stay in a profile-specific side conversation when the caller transcript is a verified continuation. Account-wide effort changes are serialized with the native turn.
+
+The gateway returns caller tool calls as protocol items; your Codex or Claude client executes them according to its own permissions. A tool-enabled reply must contain either validated tool calls or an explicit final outcome. Invalid replies receive one recovery attempt before the gateway reports failure.
+
+Desktop clients have separate provider configuration. Claude Desktop's third-party-provider mode can use a compatible Messages gateway when supported by the installed client and its configuration. This initial release provides launchers for the command-line clients; Desktop setup and validation are pending. Existing application authentication, settings and projects are preserved.
+
+## Development
+
+```sh
+uv sync
+uv run python -m unittest discover -s tests -v
+```
+
+Muse Gateway is an independent integration with Muse. It uses your own signed-in account; availability and quota limits are determined by Muse. See [muse-sdk](https://github.com/blhsing/muse-sdk) for direct authentication and native API details.

@@ -1,0 +1,190 @@
+import json
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from urllib.request import Request as HttpRequest, urlopen
+
+from muse_gateway.backend import Gateway
+from muse_gateway.http import Server
+from muse_gateway.protocol import normalize, validate, response_object, RequestError
+
+EXEC = {"type": "custom", "name": "exec"}
+TASK = {"model": "muse-spark-1.3", "input": "Inspect the disk", "tools": [EXEC],
+        "reasoning": {"effort": "high"}, "prompt_cache_key": "test"}
+ACTION = '{"commentary":"Checking the disk.","tool_calls":[{"name":"exec","arguments":{"input":"text(await tools.exec_command({cmd: \"Get-Location\"}));"}}]}'
+# Generate the wire value instead of relying on nested JSON escape syntax.
+ACTION = json.dumps({"commentary": "Checking the disk.", "tool_calls": [
+    {"name": "exec", "arguments": {"input": 'text(await tools.exec_command({cmd: "Get-Location"}));'}}]})
+FINAL = '{"outcome":"completed","final":"Actual result: example"}'
+
+
+class FakeTurn:
+    def __init__(self, text):
+        self.text = text
+
+    def stream(self):
+        yield SimpleNamespace(type="message.completed", text=self.text, push=False)
+
+    def wait(self):
+        return SimpleNamespace(status="completed", final_response=self.text)
+
+
+class FakeThread:
+    def __init__(self, client):
+        self.client = client
+        self.messages = []
+
+    def history(self, limit):
+        return self.messages[-limit:]
+
+    def turn(self, prompt, **kwargs):
+        self.client.prompts.append(prompt)
+        if self.client.delay:
+            time.sleep(self.client.delay)
+        self.client.seen_efforts.append(self.client.effort)
+        text = self.client.replies.pop(0)
+        self.messages.append(SimpleNamespace(seq=len(self.messages) + 1, role="assistant"))
+        return FakeTurn(text)
+
+
+class FakeClient:
+    def __init__(self, profile):
+        self.vm_id = profile
+        self.effort = "high"
+        self.patches = []
+        self.prompts = []
+        self.replies = []
+        self.seen_efforts = []
+        self.threads = []
+        self.usage = 10
+        self.delay = 0
+
+    def close(self):
+        pass
+
+    def quota_usage(self):
+        return {"percentUsed": self.usage}
+
+    def call_json(self, method, body=None):
+        if method == "config.update":
+            self.effort = body["llm"]["reasoning"]["root_agent"]["effort"]
+            self.patches.append(self.effort)
+        return {"llm": {"reasoning": {key: {"effort": self.effort}
+                    for key in ("root_agent", "subagent")}}}
+
+    def start_thread(self, title):
+        thread = FakeThread(self)
+        self.threads.append(thread)
+        return thread
+
+
+class GatewayTests(unittest.TestCase):
+    def gateway(self, *profiles):
+        gateway = Gateway(profiles or ("one",), FakeClient)
+        self.addCleanup(gateway.close)
+        return gateway, gateway.accounts[0].client
+
+    def test_progress_and_malformed_tool_are_rejected(self):
+        request = normalize(TASK, "responses")
+        for text in ("I'll scan C: once.", '{"tool_calls":[{"name":"exec","arguments":{"input":"rg x"}]}',
+                     '{"tool_calls":[{"name":"unknown","arguments":{}}]}'):
+            with self.assertRaises(ValueError):
+                validate(text, request)
+        action = validate(ACTION, request)
+        self.assertEqual(action.commentary, "Checking the disk.")
+        self.assertEqual(len(action.calls), 1)
+
+    def test_recovery_and_native_prefix_reuse(self):
+        gateway, client = self.gateway()
+        client.replies[:] = ["I'll inspect the disk.", ACTION, FINAL]
+        request = normalize(TASK, "responses")
+        outcome, _, _ = gateway.run(request)
+        self.assertEqual(len(client.threads), 2)
+        response = response_object(request, outcome, 1, 1)
+        body = dict(TASK, input=[{"role": "user", "content": "Inspect the disk"},
+                                 *response["output"], {"type": "custom_tool_call_output",
+                                 "call_id": outcome.calls[0]["id"], "output": "example"}])
+        final, _, _ = gateway.run(normalize(body, "responses"))
+        self.assertIn("example", final.text)
+        self.assertEqual(len(client.threads), 2)
+        self.assertIn("example", client.prompts[-1])
+        self.assertNotIn("Inspect the disk", client.prompts[-1])
+        self.assertEqual(client.patches, [])
+
+    def test_concurrent_effort_changes_are_serialized(self):
+        gateway, client = self.gateway()
+        client.delay = .05
+        client.replies[:] = [FINAL, FINAL, FINAL]
+        def run(effort):
+            gateway.run(normalize(dict(TASK, reasoning={"effort": effort}), "responses"))
+        a = threading.Thread(target=run, args=("low",))
+        b = threading.Thread(target=run, args=("max",))
+        a.start()
+        time.sleep(.02)
+        b.start()
+        a.join()
+        b.join()
+        run("max")
+        self.assertEqual(client.patches, ["low", "max"])
+        self.assertEqual(client.seen_efforts, ["low", "max", "max"])
+
+    def test_exhausted_sticky_profile_rotates(self):
+        gateway, first = self.gateway("one", "two")
+        second = gateway.accounts[1].client
+        first.replies = [FINAL]
+        second.replies = [FINAL]
+        request = normalize(TASK, "responses")
+        gateway.run(request)
+        first.usage = 100
+        gateway.accounts[0].quota_checked = 0
+        self.assertEqual(gateway.run(request)[0].text, "Actual result: example")
+        self.assertEqual(len(second.threads), 1)
+
+    def test_compaction_round_trip(self):
+        request = normalize(dict(TASK, input=[{"role": "user", "content": "Task"},
+                                               {"type": "compaction_trigger"}]), "responses")
+        outcome = validate("Preserve the task", request)
+        response = response_object(request, outcome, 1, 1, checkpoint_token="test")
+        self.assertEqual(len(response["output"]), 1)
+        item = response["output"][0]
+        self.assertEqual(item["type"], "compaction")
+        self.assertNotIn("Preserve the task", item["encrypted_content"])
+        restored = normalize(dict(TASK, input=[item, {"role": "user", "content": "Continue"}]),
+                             "responses", checkpoint_token="test")
+        self.assertIn("Preserve the task", restored.prompt())
+
+    def test_http_stream_dispatch_and_commentary_ids(self):
+        gateway, client = self.gateway()
+        client.replies = [ACTION, FINAL]
+        with Server(("127.0.0.1", 0), "local-test", gateway) as server:
+            runner = threading.Thread(target=server.serve_forever, daemon=True)
+            runner.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_address[1]}/v1/responses"
+                req = HttpRequest(url, json.dumps(dict(TASK, stream=True)).encode(),
+                                  {"Authorization": "Bearer local-test", "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    events = [json.loads(line[6:]) for line in response.read().decode().splitlines()
+                              if line.startswith("data: ")]
+                final = events[-1]["response"]["output"]
+                done = [e["item"] for e in events if e["type"] == "response.output_item.done"]
+                self.assertEqual(final, done)
+                self.assertEqual([i["type"] for i in final], ["message", "custom_tool_call"])
+            finally:
+                server.shutdown()
+                runner.join()
+
+    def test_claude_messages_function_schema(self):
+        body = {"model": "muse-spark-1.3", "messages": [{"role": "user", "content": "Read"}],
+                "tools": [{"name": "Read", "input_schema": {"type": "object",
+                          "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}
+        req = normalize(body, "messages")
+        with self.assertRaises(Exception):
+            validate('{"tool_calls":[{"name":"Read","arguments":{}}]}', req)
+        outcome = validate('{"tool_calls":[{"name":"Read","arguments":{"path":"example"}}]}', req)
+        self.assertEqual(outcome.calls[0]["arguments"]["path"], "example")
+
+
+if __name__ == "__main__":
+    unittest.main()
