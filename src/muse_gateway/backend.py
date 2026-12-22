@@ -22,13 +22,13 @@ class Account:
     effort: tuple | None = None
     effort_checked: float = 0
     utilization: float | None = None
-    quota_checked: float = 0
+    quota_checked: float | None = None
     unavailable_until: float = 0
     turns: int = 0
 
     def refresh_quota(self):
         now = time.monotonic()
-        if now - self.quota_checked < 60:
+        if self.quota_checked is not None and now - self.quota_checked < 60:
             return
         self.quota_checked = now
         try:

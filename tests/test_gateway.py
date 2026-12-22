@@ -3,6 +3,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.request import Request as HttpRequest, urlopen
 
 from muse_gateway.backend import Gateway
@@ -134,10 +135,13 @@ class GatewayTests(unittest.TestCase):
         first.replies = [FINAL]
         second.replies = [FINAL]
         request = normalize(TASK, "responses")
-        gateway.run(request)
-        first.usage = 100
-        gateway.accounts[0].quota_checked = 0
-        self.assertEqual(gateway.run(request)[0].text, "Actual result: example")
+        # A monotonic clock can start close to zero on a freshly booted host.
+        with patch("muse_gateway.backend.time.monotonic", return_value=1):
+            gateway.run(request)
+            self.assertEqual(gateway.accounts[0].utilization, 10)
+            first.usage = 100
+            gateway.accounts[0].quota_checked = None
+            self.assertEqual(gateway.run(request)[0].text, "Actual result: example")
         self.assertEqual(len(second.threads), 1)
 
     def test_compaction_round_trip(self):
