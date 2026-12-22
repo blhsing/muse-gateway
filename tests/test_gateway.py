@@ -12,7 +12,6 @@ from muse_gateway.protocol import normalize, validate, response_object, RequestE
 EXEC = {"type": "custom", "name": "exec"}
 TASK = {"model": "muse-spark-1.3", "input": "Inspect the disk", "tools": [EXEC],
         "reasoning": {"effort": "high"}, "prompt_cache_key": "test"}
-ACTION = '{"commentary":"Checking the disk.","tool_calls":[{"name":"exec","arguments":{"input":"text(await tools.exec_command({cmd: \"Get-Location\"}));"}}]}'
 # Generate the wire value instead of relying on nested JSON escape syntax.
 ACTION = json.dumps({"commentary": "Checking the disk.", "tool_calls": [
     {"name": "exec", "arguments": {"input": 'text(await tools.exec_command({cmd: "Get-Location"}));'}}]})

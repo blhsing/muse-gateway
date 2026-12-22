@@ -54,13 +54,17 @@ def codex_args(port):
         "-c", f'{root}.requires_openai_auth=false',
         "-c", f'{root}.supports_websockets=false',
         "-c", f'model_context_window={CONTEXT}',
+        "-c", "model_auto_compact_token_limit=1000000",
         "-c", 'model_reasoning_effort="high"',
     ]
 
 
 def claude_env(port, token):
     return {"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
-            "ANTHROPIC_AUTH_TOKEN": token, "ANTHROPIC_MODEL": MODEL,
+            "ANTHROPIC_AUTH_TOKEN": token, "ANTHROPIC_MODEL": MODEL + "[1m]",
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000000",
+            "ANTHROPIC_CUSTOM_MODEL_OPTION": MODEL + "[1m]",
+            "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": "Muse Spark 1.3",
             "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,
             "ANTHROPIC_DEFAULT_OPUS_MODEL": MODEL,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
@@ -89,6 +93,8 @@ def serve(args, client=None):
                     runner.start()
                     try:
                         env = os.environ.copy()
+                        no_proxy = env.get("NO_PROXY", env.get("no_proxy", ""))
+                        env["NO_PROXY"] = ",".join(filter(None, (no_proxy, "127.0.0.1", "localhost", "::1")))
                         executable = shutil.which(client)
                         if not executable:
                             raise RuntimeError(f"Install {client} before launching it.")
