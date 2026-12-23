@@ -44,6 +44,14 @@ The gateway returns caller tool calls as protocol items; your Codex or Claude cl
 
 Desktop clients have separate provider configuration. Claude Desktop's third-party-provider mode can use a compatible Messages gateway when supported by the installed client and its configuration. This initial release provides launchers for the command-line clients; Desktop setup and validation are pending. Existing application authentication, settings and projects are preserved.
 
+## Native web search
+
+Muse Spark 1.3 supports native web search. Offer `{"type":"web_search"}` in `tools` for `/v1/responses` or `{"type":"web_search_20250305","name":"web_search"}` for `/v1/messages`. Muse decides when to search. Caller-defined functions named `web_search` still run in the client.
+
+Both APIs preserve source links. Responses adds `url_citation` annotations for native `external_link` cards. Inline links may have no annotations.
+
+The gateway skips native search integration for `tool_choice: "none"`, cache-only requests, domain filters, location constraints and usage limits.
+
 ## Development
 
 ```sh
