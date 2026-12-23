@@ -2,6 +2,8 @@ import json
 import threading
 import time
 import unittest
+import uuid
+from muse_sdk import ReasoningEffort
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.request import Request as HttpRequest, urlopen
@@ -51,7 +53,8 @@ class FakeThread:
 
 class FakeClient:
     def __init__(self, profile):
-        self.vm_id = profile
+        self.vm_id = profile + str(uuid.uuid4())
+        self.reasoning = ReasoningEffort(self)
         self.effort = "high"
         self.patches = []
         self.prompts = []
@@ -156,19 +159,14 @@ class GatewayTests(unittest.TestCase):
 
     def test_same_effort_turns_share_account_and_block_changes(self):
         gateway, client = self.gateway()
-        account = gateway.accounts[0]
-        self.assertTrue(account.enter("high"))
-        try:
-            self.assertTrue(account.enter("high"))
-            self.assertFalse(account.enter("low"))
-            account.leave()
-            self.assertFalse(account.enter("low"))
+        coordinator = client.reasoning
+        with coordinator.acquire("high"):
+            with coordinator.acquire("high"):
+                self.assertIsNone(coordinator.acquire("low", wait=False))
+            self.assertIsNone(coordinator.acquire("low", wait=False))
             self.assertEqual(client.patches, [])
-        finally:
-            account.leave()
-        self.assertTrue(account.enter("low"))
-        account.leave()
-        self.assertEqual(client.patches, ["low"])
+        with coordinator.acquire("low"):
+            self.assertEqual(client.patches, ["low"])
 
     def test_busy_sticky_profile_uses_available_account(self):
         gateway, first = self.gateway("one", "two")
@@ -177,12 +175,8 @@ class GatewayTests(unittest.TestCase):
         second.replies = [FINAL]
         request = normalize(TASK, "responses")
         gateway.run(request)
-        account = gateway.accounts[0]
-        account.enter("low")
-        try:
+        with first.reasoning.acquire("low"):
             result, _, _ = gateway.run(request)
-        finally:
-            account.leave()
         self.assertEqual(result.text, "Actual result: example")
         self.assertEqual(second.seen_efforts, ["high"])
         self.assertEqual(first.seen_efforts, ["high"])

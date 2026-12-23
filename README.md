@@ -38,7 +38,7 @@ The setup commands display the provider configuration for the running gateway. U
 - `POST /v1/messages` (Anthropic Messages)
 - `POST /v1/messages/count_tokens`
 
-Use model `muse-spark-1.3` with the HTTP Responses or Messages wire protocol. HTTP streaming uses SSE. Codex is configured for HTTP instead of WebSocket transport. Reasoning effort supports low, medium, high, xhigh, and max. Usage counts are local estimates. Native Muse requests stay in a profile-specific side conversation when the caller transcript is a verified continuation. Account-wide effort changes are serialized with the native turn.
+Use model `muse-spark-1.3` with the HTTP Responses or Messages wire protocol. HTTP streaming uses SSE. Codex is configured for HTTP instead of WebSocket transport. Reasoning effort supports low, medium, high, xhigh, and max. Usage counts are local estimates. Native Muse requests stay in a profile-specific side conversation when the caller transcript is a verified continuation. The SDK coordinates account-wide effort changes with active turns. Compatible requests may share the same profile concurrently.
 
 The gateway returns caller tool calls as protocol items; your Codex or Claude client executes them according to its own permissions. A tool-enabled reply must contain either validated tool calls or an explicit final outcome. Invalid replies receive one recovery attempt before the gateway reports failure.
 

@@ -11,10 +11,10 @@ from dataclasses import dataclass, field
 
 import jsonschema
 from cryptography.fernet import Fernet, InvalidToken
+from muse_sdk import REASONING_EFFORTS as EFFORTS
 
 MODEL = "muse-spark-1.3"
 CONTEXT = 1_048_576
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class RequestError(ValueError):
