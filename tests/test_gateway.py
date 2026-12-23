@@ -102,6 +102,10 @@ class GatewayTests(unittest.TestCase):
         self.assertFalse(normalize(dict(body, tool_choice="none"), "responses").native_web_search)
         self.assertFalse(normalize(dict(body, tools=[{"type": "web_search", "external_web_access": False}]),
                                    "responses").native_web_search)
+        search_only = normalize({"input": "Find it", "tools": [{"type": "web_search"}]}, "responses")
+        with self.assertRaises(ValueError):
+            validate("Searching now.", search_only)
+        self.assertEqual(validate(FINAL, search_only).text, "Actual result: example")
         self.assertTrue(normalize({"messages": [{"role": "user", "content": "Find it"}],
                                   "tools": [{"type": "web_search_20250305", "name": "web_search"}]},
                                  "messages").native_web_search)

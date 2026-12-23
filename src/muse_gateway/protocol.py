@@ -77,7 +77,7 @@ class Request:
             instruction = ("Summarize the transcript for a continuation. Preserve the user goal, "
                            "decisions, exact completed tool actions, actual results and remaining work. "
                            "Return only the summary.")
-        elif self.tools:
+        elif self.tools or self.native_web_search:
             instruction = (
                 "You are the inference backend for the caller. Return exactly one JSON object. "
                 "If further work is needed, return {\"tool_calls\":[{\"name\":\"listed name\","
@@ -267,7 +267,7 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
     if not items and not system:
         raise RequestError("No conversation input")
     return Request(api, model, system, items, tools, str(session) if session else None,
-                   effort, bool(body.get("stream")), bool(forced or choice in ("required", "any")),
+                   effort, bool(body.get("stream")), bool(forced or (tools and choice in ("required", "any"))),
                    forced, parallel, compact, images, native_web_search)
 
 
@@ -303,7 +303,7 @@ def envelope(text):
 
 
 def validate(text, request):
-    if not request.tools or request.compact:
+    if (not request.tools and not request.native_web_search) or request.compact:
         if not text.strip() or (request.compact and len(text) > 32000):
             raise ValueError("Empty reply")
         return Outcome(text=text)
