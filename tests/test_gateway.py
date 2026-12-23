@@ -154,6 +154,19 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(client.patches, ["low", "max"])
         self.assertEqual(client.seen_efforts, ["low", "max", "max"])
 
+    def test_busy_sticky_profile_uses_available_account(self):
+        gateway, first = self.gateway("one", "two")
+        second = gateway.accounts[1].client
+        first.replies = [FINAL]
+        second.replies = [FINAL]
+        request = normalize(TASK, "responses")
+        gateway.run(request)
+        with gateway.accounts[0].lock:
+            result, _, _ = gateway.run(request)
+        self.assertEqual(result.text, "Actual result: example")
+        self.assertEqual(second.seen_efforts, ["high"])
+        self.assertEqual(first.seen_efforts, ["high"])
+
     def test_exhausted_sticky_profile_rotates(self):
         gateway, first = self.gateway("one", "two")
         second = gateway.accounts[1].client

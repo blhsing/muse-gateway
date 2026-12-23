@@ -126,19 +126,28 @@ class Gateway:
             if not available:
                 raise RequestError("No Muse account has available quota", 429)
             pinned = self._sticky.get(scope) if scope else None
+            ordered = sorted(available, key=lambda a: (a.utilization if a.utilization is not None else 101, a.turns))
             if pinned in available:
-                return pinned
-            selected = min(available, key=lambda a: (a.utilization if a.utilization is not None else 101, a.turns))
+                ordered.remove(pinned)
+                ordered.insert(0, pinned)
+            # Claim a free account while selection is serialized. If all
+            # eligible profiles are busy, queue on the preferred account.
+            selected = next((a for a in ordered if a.lock.acquire(blocking=False)), None)
+            acquired = selected is not None
+            if not acquired:
+                selected = ordered[0]
             if scope:
                 self._sticky[scope] = selected
-            return selected
+            return selected, acquired
 
     def run(self, request, on_commentary=lambda _: None):
         scope = (request.api, request.session) if request.session else None
         excluded = set()
         while True:
-            account = self._pick(scope, excluded)
-            with account.lock:
+            account, acquired = self._pick(scope, excluded)
+            if not acquired:
+                account.lock.acquire()
+            try:
                 if account.unavailable_until > time.monotonic():
                     excluded.add(id(account))
                     continue
@@ -156,6 +165,8 @@ class Gateway:
                         with self._lock:
                             self._conversations.pop(scope, None)
                             self._sticky.pop(scope, None)
+            finally:
+                account.lock.release()
 
     def _run_account(self, account, scope, request, on_commentary):
         with self._lock:
