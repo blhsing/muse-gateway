@@ -210,6 +210,8 @@ class Gateway:
                 submitted += count(prompt)
                 read_prefix = 0
                 continue
+            if request.native_web_search:
+                outcome.add_web_sources(getattr(result, "web_sources", []))
             account.turns += 1
             if scope:
                 with self._lock:

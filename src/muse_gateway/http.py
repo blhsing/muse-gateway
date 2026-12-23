@@ -210,6 +210,9 @@ class Handler(BaseHTTPRequestHandler):
             emit("response.content_part.added", {**common, "content_index": 0,
                  "part": {"type": "output_text", "text": "", "annotations": []}})
             emit("response.output_text.delta", {**common, "content_index": 0, "delta": part["text"]})
+            for annotation_index, annotation in enumerate(part.get("annotations", [])):
+                emit("response.output_text.annotation.added", {**common, "content_index": 0,
+                     "annotation_index": annotation_index, "annotation": annotation})
             emit("response.output_text.done", {**common, "content_index": 0, "text": part["text"]})
             emit("response.content_part.done", {**common, "content_index": 0, "part": part})
         elif kind in ("function_call", "custom_tool_call"):

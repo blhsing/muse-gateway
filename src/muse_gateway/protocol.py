@@ -63,12 +63,13 @@ class Request:
     parallel: bool = True
     compact: bool = False
     images: list = field(default_factory=list)
+    native_web_search: bool = False
 
     def prefix(self):
         return canonical({"protocol": 1, "system": self.system,
                           "tools": [vars(t) for t in self.tools],
                           "required": self.required, "forced": self.forced,
-                          "parallel": self.parallel})
+                          "parallel": self.parallel, "native_web_search": self.native_web_search})
 
     def prompt(self, items=None, correction=False):
         transcript = self.items if items is None else items
@@ -91,6 +92,9 @@ class Request:
             )
         else:
             instruction = "Answer the caller's latest message using the supplied conversation."
+        if self.native_web_search and not self.compact:
+            instruction += (" You may use your native web-search tool for public web research. "
+                            "Present actual sources as external links and preserve the required response format.")
         if correction:
             instruction += " The previous reply failed validation. Return a valid action or explicit outcome now."
         prefix = self.prefix() + "\n" if items is None else ""
@@ -152,6 +156,20 @@ def _content(content, images):
 
 def checkpoint_cipher(token):
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(token.encode()).digest()))
+
+
+def native_search_available(definitions, api):
+    for tool in definitions or []:
+        kind = tool.get("type", "")
+        if not (kind in ("web_search", "web_search_preview", "web_search_preview_2025_03_11")
+                or (api == "messages" and kind.startswith("web_search_"))):
+            continue
+        # The native agent does not expose a cache-only mode or domain filters.
+        if tool.get("external_web_access") is False or any(tool.get(k) for k in
+                ("filters", "allowed_domains", "blocked_domains", "max_uses", "user_location")):
+            continue
+        return True
+    return False
 
 
 def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
@@ -240,15 +258,17 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
         if kind in ("function", "custom", "tool"):
             forced = choice.get("name") or (choice.get("function") or {}).get("name")
         choice = kind
+    native_web_search = (choice != "none" and not compact and not forced
+                         and native_search_available(body.get("tools"), api))
     if choice == "none" or compact:
         tools = []
-    if not compact and (choice in ("required", "any") or forced) and not tools:
+    if not compact and (choice in ("required", "any") or forced) and not tools and not native_web_search:
         raise RequestError("No supported tools are offered")
     if not items and not system:
         raise RequestError("No conversation input")
     return Request(api, model, system, items, tools, str(session) if session else None,
                    effort, bool(body.get("stream")), bool(forced or choice in ("required", "any")),
-                   forced, parallel, compact, images)
+                   forced, parallel, compact, images, native_web_search)
 
 
 @dataclass
@@ -256,6 +276,18 @@ class Outcome:
     text: str = ""
     calls: list = field(default_factory=list)
     commentary: str = ""
+    web_sources: list[str] = field(default_factory=list)
+
+    def add_web_sources(self, sources):
+        self.web_sources = list(sources)
+        text = self.commentary if self.calls else self.text
+        missing = [url for url in sources if url not in text]
+        if missing:
+            text = text + "\n\n" + "\n".join(f"- <{url}>" for url in missing)
+        if self.calls:
+            self.commentary = text
+        else:
+            self.text = text
 
 
 def envelope(text):
@@ -333,8 +365,14 @@ def response_object(request, outcome, input_tokens, output_tokens, response_id=N
     response_id = response_id or uid("resp_")
     output = []
     def message(text, phase):
+        annotations = []
+        for url in outcome.web_sources:
+            start = text.find(url)
+            if start >= 0:
+                annotations.append({"type": "url_citation", "url": url, "title": url,
+                                    "start_index": start, "end_index": start + len(url)})
         return {"id": uid("msg_"), "type": "message", "role": "assistant", "status": "completed",
-                "phase": phase, "content": [{"type": "output_text", "text": text, "annotations": []}]}
+                "phase": phase, "content": [{"type": "output_text", "text": text, "annotations": annotations}]}
     if outcome.commentary and not request.compact:
         output.append(message(outcome.commentary, "commentary"))
     if request.compact:

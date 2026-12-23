@@ -86,6 +86,26 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(gateway.close)
         return gateway, gateway.accounts[0].client
 
+    def test_native_search_and_citations(self):
+        body = {"input": "Find the release", "tools": [{"type": "web_search"}, EXEC]}
+        request = normalize(body, "responses")
+        self.assertTrue(request.native_web_search)
+        self.assertEqual([tool.name for tool in request.tools], ["exec"])
+        self.assertIn("native web-search tool", request.prompt())
+        outcome = validate(FINAL, request)
+        url = "https://example.com/release"
+        outcome.add_web_sources([url])
+        part = response_object(request, outcome, 1, 1)["output"][0]["content"][0]
+        self.assertIn(url, part["text"])
+        citation = part["annotations"][0]
+        self.assertEqual(part["text"][citation["start_index"]:citation["end_index"]], url)
+        self.assertFalse(normalize(dict(body, tool_choice="none"), "responses").native_web_search)
+        self.assertFalse(normalize(dict(body, tools=[{"type": "web_search", "external_web_access": False}]),
+                                   "responses").native_web_search)
+        self.assertTrue(normalize({"messages": [{"role": "user", "content": "Find it"}],
+                                  "tools": [{"type": "web_search_20250305", "name": "web_search"}]},
+                                 "messages").native_web_search)
+
     def test_progress_and_malformed_tool_are_rejected(self):
         request = normalize(TASK, "responses")
         for text in ("I'll scan C: once.", '{"tool_calls":[{"name":"exec","arguments":{"input":"rg x"}]}',
