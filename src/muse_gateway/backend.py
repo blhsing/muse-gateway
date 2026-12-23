@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from muse_sdk import MuseClient
 from muse_sdk.errors import GatewayError
@@ -18,7 +18,8 @@ log = logging.getLogger(__name__)
 @dataclass(eq=False)
 class Account:
     client: object
-    lock: threading.Lock
+    condition: threading.Condition = field(default_factory=threading.Condition)
+    active_turns: int = 0
     effort: tuple | None = None
     effort_checked: float = 0
     utilization: float | None = None
@@ -49,13 +50,11 @@ class Account:
         return tuple(reasoning[key]["effort"] for key in ("root_agent", "subagent"))
 
     def ensure_effort(self, requested):
-        if requested is None:
-            return
         now = time.monotonic()
         if self.effort is None or now - self.effort_checked >= 60:
             self.effort = self.read_effort(self.client.call_json("config.get"))
             self.effort_checked = now
-        if self.effort == (requested, requested):
+        if requested is None or self.effort == (requested, requested):
             return
         self.effort = None
         patch = {"llm": {"reasoning": {key: {"effort": requested}
@@ -69,6 +68,32 @@ class Account:
             raise RequestError("Muse did not confirm the requested effort", 502)
         self.effort = confirmed
         self.effort_checked = now
+
+
+    def enter(self, requested, wait=False):
+        with self.condition:
+            while self.active_turns and requested is not None and self.effort != (requested, requested):
+                if not wait:
+                    return False
+                self.condition.wait()
+            # Only an idle profile may refresh or change its configuration.
+            if self.unavailable_until > time.monotonic():
+                return False
+            if not self.active_turns:
+                try:
+                    self.ensure_effort(requested)
+                except GatewayError as exc:
+                    if exc.status != 429:
+                        raise
+                    self.unavailable_until = time.monotonic() + 300
+                    return False
+            self.active_turns += 1
+            return True
+
+    def leave(self):
+        with self.condition:
+            self.active_turns -= 1
+            self.condition.notify_all()
 
 
 @dataclass
@@ -103,7 +128,7 @@ class Gateway:
                 client.close()
                 continue
             identities.add(identity)
-            self.accounts.append(Account(client, threading.Lock()))
+            self.accounts.append(Account(client))
         if not self.accounts:
             raise ValueError("At least one Muse profile is required")
         self.timeout = timeout
@@ -113,10 +138,11 @@ class Gateway:
 
     def close(self):
         for account in self.accounts:
-            with account.lock:
+            with account.condition:
+                account.condition.wait_for(lambda: not account.active_turns)
                 account.client.close()
 
-    def _pick(self, scope, excluded):
+    def _pick(self, scope, excluded, requested):
         with self._lock:
             now = time.monotonic()
             available = [a for a in self.accounts if id(a) not in excluded and a.unavailable_until <= now]
@@ -132,10 +158,12 @@ class Gateway:
                 ordered.insert(0, pinned)
             # Claim a free account while selection is serialized. If all
             # eligible profiles are busy, queue on the preferred account.
-            selected = next((a for a in ordered if a.lock.acquire(blocking=False)), None)
+            selected = next((a for a in ordered if a.enter(requested)), None)
             acquired = selected is not None
             if not acquired:
-                selected = ordered[0]
+                selected = next((a for a in ordered if a.unavailable_until <= time.monotonic()), None)
+                if selected is None:
+                    raise RequestError("No Muse account has available quota", 429)
             if scope:
                 self._sticky[scope] = selected
             return selected, acquired
@@ -144,15 +172,15 @@ class Gateway:
         scope = (request.api, request.session) if request.session else None
         excluded = set()
         while True:
-            account, acquired = self._pick(scope, excluded)
-            if not acquired:
-                account.lock.acquire()
+            account, acquired = self._pick(scope, excluded, request.effort)
+            if not acquired and not account.enter(request.effort, wait=True):
+                excluded.add(id(account))
+                continue
             try:
                 if account.unavailable_until > time.monotonic():
                     excluded.add(id(account))
                     continue
                 try:
-                    account.ensure_effort(request.effort)
                     return self._run_account(account, scope, request, on_commentary)
                 except GatewayError as exc:
                     # Only an explicit refusal of a send may be retried on another
@@ -166,7 +194,7 @@ class Gateway:
                             self._conversations.pop(scope, None)
                             self._sticky.pop(scope, None)
             finally:
-                account.lock.release()
+                account.leave()
 
     def _run_account(self, account, scope, request, on_commentary):
         with self._lock:

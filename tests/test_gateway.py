@@ -154,6 +154,22 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(client.patches, ["low", "max"])
         self.assertEqual(client.seen_efforts, ["low", "max", "max"])
 
+    def test_same_effort_turns_share_account_and_block_changes(self):
+        gateway, client = self.gateway()
+        account = gateway.accounts[0]
+        self.assertTrue(account.enter("high"))
+        try:
+            self.assertTrue(account.enter("high"))
+            self.assertFalse(account.enter("low"))
+            account.leave()
+            self.assertFalse(account.enter("low"))
+            self.assertEqual(client.patches, [])
+        finally:
+            account.leave()
+        self.assertTrue(account.enter("low"))
+        account.leave()
+        self.assertEqual(client.patches, ["low"])
+
     def test_busy_sticky_profile_uses_available_account(self):
         gateway, first = self.gateway("one", "two")
         second = gateway.accounts[1].client
@@ -161,8 +177,12 @@ class GatewayTests(unittest.TestCase):
         second.replies = [FINAL]
         request = normalize(TASK, "responses")
         gateway.run(request)
-        with gateway.accounts[0].lock:
+        account = gateway.accounts[0]
+        account.enter("low")
+        try:
             result, _, _ = gateway.run(request)
+        finally:
+            account.leave()
         self.assertEqual(result.text, "Actual result: example")
         self.assertEqual(second.seen_efforts, ["high"])
         self.assertEqual(first.seen_efforts, ["high"])
