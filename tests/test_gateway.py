@@ -7,6 +7,7 @@ from unittest.mock import patch
 from urllib.request import Request as HttpRequest, urlopen
 
 from muse_gateway.backend import Gateway
+from muse_gateway.cli import claude_env
 from muse_gateway.http import Server
 from muse_gateway.protocol import normalize, validate, response_object, RequestError
 
@@ -177,6 +178,13 @@ class GatewayTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 runner.join()
+
+    def test_claude_picker_declares_muse_efforts(self):
+        env = claude_env(8765, "test")
+        for model in ("CUSTOM_MODEL_OPTION", "DEFAULT_OPUS_MODEL", "DEFAULT_SONNET_MODEL",
+                      "DEFAULT_HAIKU_MODEL"):
+            caps = env[f"ANTHROPIC_{model}_SUPPORTED_CAPABILITIES"]
+            self.assertEqual(set(caps.split(",")), {"effort", "xhigh_effort", "max_effort"})
 
     def test_claude_messages_function_schema(self):
         body = {"model": "muse-spark-1.3", "messages": [{"role": "user", "content": "Read"}],
