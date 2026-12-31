@@ -172,6 +172,26 @@ def native_search_available(definitions, api):
     return False
 
 
+def _codex_identity(headers, body):
+    # Independent workers can share a parent session and a common prompt prefix.
+    name = "x-codex-turn-metadata"
+    nested = body.get("client_metadata")
+    meta = headers.get(name) or body.get(name) or (nested.get(name) if isinstance(nested, dict) else None)
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return None
+    if isinstance(meta, dict):
+        for key in ("thread_id", "session_id"):
+            value = meta.get(key)
+            if isinstance(value, str) and 0 < len(value.strip()) <= 200:
+                value = value.strip()
+                if value.isprintable() and not any(ch.isspace() for ch in value):
+                    return value
+    return None
+
+
 def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
     headers = headers or {}
     if not isinstance(body, dict):
@@ -219,7 +239,8 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
                     items.append({"role": "assistant", "content": item["summary"]})
         system = body.get("instructions", "")
         effort = (body.get("reasoning") or {}).get("effort")
-        session = headers.get("session_id") or headers.get("x-session-id") or body.get("prompt_cache_key")
+        session = (_codex_identity(headers, body) or headers.get("session_id")
+                   or headers.get("x-session-id") or body.get("prompt_cache_key"))
     else:
         for message in body.get("messages", []):
             role, content = message["role"], message.get("content", "")

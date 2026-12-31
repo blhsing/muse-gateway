@@ -84,6 +84,18 @@ class FakeClient:
 
 
 class GatewayTests(unittest.TestCase):
+    def test_responses_thread_before_shared_session(self):
+        def worker(thread):
+            metadata = {"thread_id": thread, "session_id": "shared"}
+            headers = {"x-codex-turn-metadata": json.dumps(metadata), "session_id": "shared"}
+            return normalize(TASK, "responses", headers).session
+
+        self.assertNotEqual(worker("first"), worker("second"))
+        self.assertEqual(worker("first"), worker("first"))
+        self.assertEqual(normalize(TASK, "responses", {"x-codex-turn-metadata": "invalid"}).session, "test")
+        nested = dict(TASK, client_metadata={"x-codex-turn-metadata": {"thread_id": "first"}})
+        self.assertEqual(normalize(nested, "responses").session, worker("first"))
+
     def gateway(self, *profiles):
         gateway = Gateway(profiles or ("one",), FakeClient)
         self.addCleanup(gateway.close)
