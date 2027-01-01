@@ -22,6 +22,7 @@ class Account:
     quota_checked: float | None = None
     unavailable_until: float = 0
     turns: int = 0
+    last_used: float = 0
 
     def refresh_quota(self):
         now = time.monotonic()
@@ -40,11 +41,11 @@ class Account:
         except Exception:
             self.utilization = None
 
-    def reserve(self, requested, wait=False):
+    def reserve(self, requested, wait=False, match_only=False):
         if self.unavailable_until > time.monotonic():
             return None
         try:
-            return self.client.reasoning.acquire(requested, wait=wait)
+            return self.client.reasoning.acquire(requested, wait=wait, match_only=match_only)
         except GatewayError as exc:
             if exc.status != 429:
                 raise
@@ -114,11 +115,22 @@ class Gateway:
             # Claim a free account while selection is serialized. If all
             # eligible profiles are busy, queue on the preferred account.
             selected, lease = None, None
-            for account in ordered:
-                lease = account.reserve(requested)
-                if lease is not None:
-                    selected = account
-                    break
+            if requested:
+                for account in ordered:
+                    lease = account.reserve(requested, match_only=True)
+                    if lease is not None:
+                        selected = account
+                        break
+                # Stable ordering keeps the configured preference for equal ages.
+                ordered.sort(key=lambda a: a.last_used)
+            if selected is None:
+                for account in ordered:
+                    lease = account.reserve(requested)
+                    if lease is not None:
+                        selected = account
+                        break
+            if selected is not None:
+                selected.last_used = time.perf_counter()
             if selected is None:
                 selected = next((a for a in ordered if a.unavailable_until <= time.monotonic()), None)
                 if selected is None:
@@ -130,11 +142,20 @@ class Gateway:
     def run(self, request, on_commentary=lambda _: None):
         scope = (request.api, request.session) if request.session else None
         excluded = set()
+        started = time.perf_counter()
+        timing = dict(effort_ms=0, session_ms=0, history_ms=0, send_ack_ms=0,
+                      upstream_wait_ms=0, history_calls=0, done_signals=0, attempts=0, sends=0)
         while True:
+            picked = time.perf_counter()
+            timing["attempts"] += 1
             account, lease = self._pick(scope, excluded, request.effort)
             if lease is None:
                 lease = account.reserve(request.effort, wait=True)
+                if lease is not None:
+                    with self._lock:
+                        account.last_used = time.perf_counter()
                 if lease is None:
+                    timing["effort_ms"] += (time.perf_counter() - picked) * 1000
                     excluded.add(id(account))
                     continue
             try:
@@ -142,7 +163,14 @@ class Gateway:
                     excluded.add(id(account))
                     continue
                 try:
-                    return self._run_account(account, scope, request, on_commentary)
+                    timing["effort_ms"] += (time.perf_counter() - picked) * 1000
+                    result = self._run_account(account, scope, request, on_commentary, timing)
+                    if request.muse_timing:
+                        elapsed = (time.perf_counter() - started) * 1000
+                        timing["other_ms"] = elapsed - sum(v for k, v in timing.items() if k.endswith("_ms"))
+                        timing["total_ms"] = elapsed
+                        result[0].timing = {k: round(v, 2) for k, v in timing.items()}
+                    return result
                 except GatewayError as exc:
                     # Only an explicit refusal of a send may be retried on another
                     # account. Later ambiguous failures must surface to the caller.
@@ -157,7 +185,21 @@ class Gateway:
             finally:
                 lease.release()
 
-    def _run_account(self, account, scope, request, on_commentary):
+    def _run_account(self, account, scope, request, on_commentary, timing):
+        def sequence(thread):
+            start = time.perf_counter()
+            try:
+                return last_sequence(thread)
+            finally:
+                timing["history_calls"] += 1
+                timing["history_ms"] += (time.perf_counter() - start) * 1000
+
+        def new_thread():
+            start = time.perf_counter()
+            thread = account.client.start_thread(title="Muse Gateway")
+            timing["session_ms"] += (time.perf_counter() - start) * 1000
+            return thread
+
         with self._lock:
             previous = self._conversations.pop(scope, None) if scope else None
         prefix = request.prefix()
@@ -170,12 +212,12 @@ class Gateway:
             delta = request.prompt(request.items[len(previous.items):])
             if previous.submitted_tokens + count(delta) <= 120_000:
                 try:
-                    if last_sequence(previous.thread) == previous.last_sequence:
+                    if sequence(previous.thread) == previous.last_sequence:
                         thread, prompt = previous.thread, delta
                 except Exception:
                     pass
         if thread is None:
-            thread = account.client.start_thread(title="Muse Gateway")
+            thread = new_thread()
         submitted = count(prompt)
         read_prefix = previous.submitted_tokens if previous and thread is previous.thread else 0
         def validated(text):
@@ -189,6 +231,8 @@ class Gateway:
         # completed message as terminal just to reduce latency.
         finish = None if request.native_web_search or request.compact else validated
         for attempt in range(2):
+            start = time.perf_counter()
+            timing["sends"] += 1
             handle = thread.turn(prompt, timeout=self.timeout, images=request.images,
                                  finish_when=finish)
             published = set()
@@ -202,6 +246,11 @@ class Gateway:
                             on_commentary(update)
                             published.add(update)
             result = handle.wait()
+            stages = getattr(handle, "timings", {})
+            elapsed = (time.perf_counter() - start) * 1000
+            timing["upstream_wait_ms"] += elapsed - sum(v for k, v in stages.items() if k.endswith("_ms"))
+            for key, value in stages.items():
+                timing[key] += value
             if result.status != "completed":
                 raise RequestError("Muse did not complete the native turn", 502)
             try:
@@ -209,7 +258,7 @@ class Gateway:
             except (ValueError, ValidationError, TypeError, AttributeError):
                 if attempt:
                     raise RequestError("Muse did not return a valid caller action or explicit outcome", 502)
-                thread = account.client.start_thread(title="Muse Gateway")
+                thread = new_thread()
                 # Keep the recent actual results, dropping only oversized old tool
                 # output at record boundaries in the recovery transcript.
                 recovery = list(request.items)
@@ -230,7 +279,7 @@ class Gateway:
                     self._sticky[scope] = account
                     if not request.images and not request.compact:
                         try:
-                            seq = last_sequence(thread)
+                            seq = sequence(thread)
                         except Exception:
                             seq = None
                         if seq is not None:

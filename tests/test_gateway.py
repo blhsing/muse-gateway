@@ -102,6 +102,38 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(gateway.close)
         return gateway, gateway.accounts[0].client
 
+    def test_matching_effort_then_lru(self):
+        gateway, first = self.gateway("a", "b", "c")
+        a, b, c = gateway.accounts
+        first.effort = "low"
+        b.client.effort = "medium"
+        c.client.usage = 80
+        a.last_used, b.last_used, c.last_used = 2, 1, 3
+        scope = ("responses", "test")
+        gateway._sticky[scope] = a
+        selected, lease = gateway._pick(scope, set(), "high")
+        lease.release()
+        self.assertIs(selected, c)
+        self.assertFalse(any(x.client.patches for x in gateway.accounts))
+        selected, lease = gateway._pick(scope, set(), "max")
+        lease.release()
+        self.assertIs(selected, b)
+        self.assertEqual(b.client.patches, ["max"])
+
+    def test_timing_is_opt_in(self):
+        from muse_gateway.protocol import message_object
+        gateway, client = self.gateway()
+        for enabled in (False, True):
+            client.replies[:] = [FINAL]
+            req = normalize(dict(TASK, muse_timing=enabled), "responses")
+            args = gateway.run(req)
+            for build in (message_object, response_object):
+                usage = build(req, *args)["usage"]
+                self.assertEqual("muse_timing" in usage, enabled)
+                if enabled:
+                    self.assertEqual(usage["muse_timing"]["sends"], 1)
+                    self.assertGreater(usage["muse_timing"]["total_ms"], 0)
+
     def test_native_search_and_citations(self):
         body = {"input": "Find the release", "tools": [{"type": "web_search"}, EXEC]}
         request = normalize(body, "responses")

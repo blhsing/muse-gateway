@@ -187,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
                         self._message_block(emit, item, index)
                         index += 1
                     emit("message_delta", {"delta": {"stop_reason": final["stop_reason"], "stop_sequence": None},
-                                           "usage": {"output_tokens": outputs}})
+                                           "usage": {"output_tokens": outputs, **outcome.timing_usage()}})
                     emit("message_stop", {})
                 return
         except (BrokenPipeError, ConnectionResetError):

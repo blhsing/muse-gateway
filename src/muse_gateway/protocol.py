@@ -64,6 +64,7 @@ class Request:
     compact: bool = False
     images: list = field(default_factory=list)
     native_web_search: bool = False
+    muse_timing: bool = False
 
     @property
     def final_only(self):
@@ -298,7 +299,7 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
         raise RequestError("No conversation input")
     return Request(api, model, system, items, tools, str(session) if session else None,
                    effort, bool(body.get("stream")), bool(forced or (tools and choice in ("required", "any"))),
-                   forced, parallel, compact, images, native_web_search)
+                   forced, parallel, compact, images, native_web_search, body.get("muse_timing") is True)
 
 
 @dataclass
@@ -307,6 +308,11 @@ class Outcome:
     calls: list = field(default_factory=list)
     commentary: str = ""
     web_sources: list[str] = field(default_factory=list)
+
+    timing: dict | None = None
+
+    def timing_usage(self):
+        return {"muse_timing": self.timing} if self.timing is not None else {}
 
     def add_web_sources(self, sources):
         self.web_sources = list(sources)
@@ -428,7 +434,7 @@ def response_object(request, outcome, input_tokens, output_tokens, response_id=N
             "model": request.model, "output": output, "error": None, "incomplete_details": None,
             "usage": {"input_tokens": input_tokens, "input_tokens_details": {"cached_tokens": 0},
                       "output_tokens": output_tokens, "output_tokens_details": {"reasoning_tokens": 0},
-                      "total_tokens": input_tokens + output_tokens},
+                      "total_tokens": input_tokens + output_tokens, **outcome.timing_usage()},
             "parallel_tool_calls": request.parallel, "tool_choice": "auto", "tools": []}
 
 
@@ -444,4 +450,4 @@ def message_object(request, outcome, input_tokens, output_tokens, message_id=Non
     return {"id": message_id or uid("msg_"), "type": "message", "role": "assistant", "model": request.model,
             "content": content, "stop_reason": "tool_use" if outcome.calls else "end_turn", "stop_sequence": None,
             "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens,
-                      "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}
+                      "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, **outcome.timing_usage()}}
