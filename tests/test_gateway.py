@@ -266,6 +266,20 @@ class GatewayTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(reply + " Checking.", request)
 
+    def test_inspection_progress_and_markdown_secret(self):
+        items = [{"role": "user", "content": "credential: \x60demo\x60 / \x60test-password\x60. Fix the bug."}]
+        for n in range(3):
+            items.extend([{"type": "custom_tool_call", "name": "exec", "call_id": str(n),
+                           "input": "text(await tools.exec_command({cmd:'Get-Content file'}));"},
+                          {"type": "custom_tool_call_output", "call_id": str(n), "output": "x"*75000}])
+        request = normalize(dict(TASK, input=items), "responses")
+        self.assertIn("3 consecutive completed inspection", request.prompt(items[-1:]))
+        self.assertNotIn("test-password", request.prompt())
+        self.assertIn("Fix the bug", request.prompt())
+        self.assertIn("abbreviated", request.prompt())
+        items.append({"role": "user", "content": "Next task"})
+        self.assertNotIn("consecutive completed inspection", normalize(dict(TASK, input=items), "responses").prompt())
+
     def test_recovery_bounds_recent_bulk_results(self):
         gateway, client = self.gateway()
         client.replies[:] = ["Checking.", ACTION]
