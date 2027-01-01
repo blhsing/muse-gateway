@@ -178,8 +178,19 @@ class Gateway:
             thread = account.client.start_thread(title="Muse Gateway")
         submitted = count(prompt)
         read_prefix = previous.submitted_tokens if previous and thread is previous.thread else 0
+        def validated(text):
+            try:
+                validate(text, request)
+                return True
+            except (ValueError, ValidationError, TypeError, AttributeError):
+                return False
+
+        # Web sources can arrive after the text. Never treat an arbitrary
+        # completed message as terminal just to reduce latency.
+        finish = None if request.native_web_search or request.compact else validated
         for attempt in range(2):
-            handle = thread.turn(prompt, timeout=self.timeout, images=request.images)
+            handle = thread.turn(prompt, timeout=self.timeout, images=request.images,
+                                 finish_when=finish)
             published = set()
             for event in handle.stream():
                 if (not request.compact and not request.final_only and event.type == "message.completed"

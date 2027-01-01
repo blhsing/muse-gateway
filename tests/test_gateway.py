@@ -42,6 +42,7 @@ class FakeThread:
         return self.messages[-limit:]
 
     def turn(self, prompt, **kwargs):
+        self.client.finish_when = kwargs.get("finish_when")
         self.client.prompts.append(prompt)
         if self.client.delay:
             time.sleep(self.client.delay)
@@ -136,6 +137,9 @@ class GatewayTests(unittest.TestCase):
                     {"outcome": "answered", "final": payload, "commentary": "Interim"})]
                 updates = []
                 result, _, _ = gateway.run(request, updates.append)
+                self.assertFalse(client.finish_when("Checking now."))
+                self.assertTrue(client.finish_when(FINAL))
+                self.assertFalse(client.finish_when(ACTION))
                 self.assertEqual(result.text, payload)
                 self.assertFalse(result.commentary)
                 self.assertEqual(updates, [])
@@ -158,6 +162,7 @@ class GatewayTests(unittest.TestCase):
         client.replies[:] = ["I'll inspect the disk.", ACTION, FINAL]
         request = normalize(TASK, "responses")
         outcome, _, _ = gateway.run(request)
+        self.assertTrue(client.finish_when(ACTION))
         self.assertEqual(len(client.threads), 2)
         response = response_object(request, outcome, 1, 1)
         body = dict(TASK, input=[{"role": "user", "content": "Inspect the disk"},
