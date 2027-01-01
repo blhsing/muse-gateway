@@ -23,6 +23,19 @@ class Account:
     unavailable_until: float = 0
     turns: int = 0
     last_used: float = 0
+    warm_retry: float = 0
+
+    def warm(self):
+        if (max(self.warm_retry, self.unavailable_until) > time.monotonic()
+                or (self.utilization is not None and self.utilization >= 100)):
+            return
+        try:
+            # Native configuration only. Never reserve a turn or alter LRU order.
+            self.client.reasoning.get()
+        except Exception:
+            self.warm_retry = time.monotonic() + 180
+            log.debug("Muse configuration read deferred")
+
 
     def refresh_quota(self):
         now = time.monotonic()
@@ -93,7 +106,26 @@ class Gateway:
         self._sticky = {}
         self._conversations = {}
 
+        self._stop = threading.Event()
+        self._warmers = []
+
+    def start_maintenance(self):
+        if self._warmers:
+            return
+
+        def maintain(account):
+            while not self._stop.wait(60):
+                account.warm()
+
+        for account in self.accounts:
+            worker = threading.Thread(target=maintain, args=(account,), daemon=True)
+            worker.start()
+            self._warmers.append(worker)
+
     def close(self):
+        self._stop.set()
+        for worker in self._warmers:
+            worker.join()
         for account in self.accounts:
             account.client.reasoning.wait_idle()
             account.client.close()

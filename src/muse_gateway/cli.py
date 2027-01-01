@@ -85,6 +85,7 @@ def serve(args, client=None):
             gateway = Gateway(profiles)
             try:
                 with Server(("127.0.0.1", args.port), local_token(), gateway) as server:
+                    gateway.start_maintenance()
                     port = server.server_address[1]
                     if client is None:
                         print(f"Muse Gateway listening on http://127.0.0.1:{port}", flush=True)

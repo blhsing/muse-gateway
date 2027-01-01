@@ -102,6 +102,27 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(gateway.close)
         return gateway, gateway.accounts[0].client
 
+    def test_read_only_warmup(self):
+        gateway, client = self.gateway()
+        account = gateway.accounts[0]
+        with patch.object(client, "call_json", wraps=client.call_json) as call:
+            account.warm()
+            call.assert_called_once_with("config.get")
+            self.assertFalse(client.patches)
+            self.assertFalse(client.prompts)
+            self.assertEqual(account.last_used, 0)
+            account.utilization = 100
+            account.warm()
+            self.assertEqual(call.call_count, 1)
+            account.utilization = 20
+            call.side_effect = TimeoutError()
+            account.warm()
+            account.warm()
+            self.assertEqual(call.call_count, 2)
+        gateway.start_maintenance()
+        gateway.close()
+        self.assertFalse(any(t.is_alive() for t in gateway._warmers))
+
     def test_matching_effort_then_lru(self):
         gateway, first = self.gateway("a", "b", "c")
         a, b, c = gateway.accounts

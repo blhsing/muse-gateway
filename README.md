@@ -42,6 +42,8 @@ Use model `muse-spark-1.3` with the HTTP Responses or Messages wire protocol. HT
 
 With an explicit effort, the gateway tries eligible profiles whose root and subagent already match. Conversation affinity, quota and turn count break ties. If a switch is necessary, the least recently used available profile goes first. Recency is tracked per gateway process from the time a turn reserves a profile. Unused profiles come first.
 
+While the local server runs, it reads each available profile’s native reasoning settings once per minute to keep the connection ready. These reads send no prompt, perform no configuration write and leave recency unchanged. They can wake an idle VM and use network resources. Profiles in backoff or with known exhausted quota are skipped.
+
 For diagnostics, include `"muse_timing": true` in a Messages or Responses request. The final `usage.muse_timing` includes milliseconds for account and effort coordination, session setup, send acknowledgement, history reads and remaining upstream wait. The wait includes detection and handling time. Muse can generate during history reads, so these measurements cannot isolate server compute. A live completion can wake the history reader early. Structured output still requires validation against history.
 
 The gateway returns caller tool calls as protocol items; your Codex or Claude client executes them according to its own permissions. A tool-enabled reply must contain either validated tool calls or an explicit final outcome. For requests without tools, the gateway waits for an explicit final outcome and emits just the answer. This buffers text until validation so interim updates cannot corrupt structured output. Invalid replies receive one recovery attempt before the gateway reports failure.
