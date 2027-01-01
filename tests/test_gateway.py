@@ -210,6 +210,47 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(action.commentary, "Checking the disk.")
         self.assertEqual(len(action.calls), 1)
 
+    def test_progress_follows_tools_without_repeating_the_diagnosis(self):
+        gateway, client = self.gateway()
+        finding = "I found that the draft uses a different key from the active account."
+        def action(text):
+            return json.dumps(dict(json.loads(ACTION), commentary=text))
+        client.replies[:] = [action(finding + " I’ll read the test setup."),
+                             action(finding + " I’ll check the sender mapping, then update the handler."),
+                             action("I'll check the sender mapping!"), FINAL]
+        body = dict(TASK, input=[{"role": "user", "content": "Find the issue"}])
+        for index, expected in enumerate((finding + " I’ll read the test setup.",
+                                          "I’ll check the sender mapping.", "")):
+            seen = []
+            request = normalize(body, "responses")
+            outcome, _, _ = gateway.run(request, seen.append)
+            self.assertEqual(seen, [expected] if expected else [])
+            self.assertEqual(outcome.commentary, expected)
+            wire = response_object(request, outcome, 1, 1)["output"]
+            self.assertEqual(wire[-1]["type"], "custom_tool_call")
+            self.assertEqual(len(wire), 1 + bool(expected))
+            body["input"].extend(wire)
+            body["input"].append({"type": "custom_tool_call_output", "call_id": outcome.calls[0]["id"],
+                                  "output": "tool result " + str(index)})
+        self.assertEqual(gateway.run(normalize(body, "responses"))[0].text, "Actual result: example")
+        self.assertEqual(len(client.threads), 1)
+
+    def test_new_user_turn_and_claude_tool_progress(self):
+        from muse_gateway.backend import ProgressUpdates
+        prior = "The build is still running."
+        body = {"messages": [{"role": "user", "content": "Check the build"},
+                             {"role": "assistant", "content": [{"type": "text", "text": prior},
+                                {"type": "tool_use", "id": "b", "name": "read", "input": {}}]},
+                             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b",
+                                                           "content": "waiting"}]}]}
+        updates = ProgressUpdates(normalize(body, "messages").prior_updates)
+        self.assertFalse(updates.take("The build is still running!"))
+        self.assertEqual(updates.take("The image import started."), "The image import started.")
+        self.assertTrue(updates.take("There are 3 failed tests."))
+        self.assertTrue(updates.take("There are 2 failed tests."))
+        body["messages"].append({"role": "user", "content": "Check again"})
+        self.assertEqual(normalize(body, "messages").prior_updates, [])
+
     def test_recovery_and_native_prefix_reuse(self):
         gateway, client = self.gateway()
         client.replies[:] = ["I'll inspect the disk.", ACTION, FINAL]

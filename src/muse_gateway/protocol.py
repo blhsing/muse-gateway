@@ -65,6 +65,7 @@ class Request:
     images: list = field(default_factory=list)
     native_web_search: bool = False
     muse_timing: bool = False
+    prior_updates: list[str] = field(default_factory=list)
 
     @property
     def final_only(self):
@@ -89,8 +90,11 @@ class Request:
                 "\"arguments\":{}}]}. For custom tools, provide the complete input string in "
                 "arguments.input. For a JavaScript exec tool use its offered code API, not bare shell text. "
                 "The caller executes tools; do not perform caller work in your own workspace. "
-                "Use actual tool results to choose the next action. Include optional commentary alongside "
-                "tool_calls or final. A progress announcement alone is not a final outcome. "
+                "Use actual tool results to choose the next action. Usually omit commentary. When useful, "
+                "include one short commentary sentence specific to the immediately following tool call "
+                "and what it will establish. Skip routine reads, retries and polls unless something changed. "
+                "Never repeat a diagnosis, status or plan from earlier updates. Put the answer in final only. "
+                "A progress announcement alone is not a final outcome. "
                 "Once answered, completed with evidence, or blocked by a concrete dependency, return "
                 "{\"outcome\":\"answered|completed|blocked\",\"final\":\"user-facing result\"}, "
                 "choosing one outcome. Follow the provided tool choice and tool schemas."
@@ -211,6 +215,7 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
         raise RequestError("Unknown model", 404)
     images = []
     items = []
+    prior_updates = []
     if api == "responses":
         if body.get("previous_response_id"):
             raise RequestError("Supply the full conversation input; previous_response_id is unsupported")
@@ -222,7 +227,13 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
         for item in raw:
             kind = item.get("type", "message")
             if kind == "message":
-                if item.get("phase") == "commentary":
+                if item.get("role") == "user":
+                    prior_updates.clear()
+                if item.get("phase") == "commentary" and item.get("role") == "assistant":
+                    content = item.get("content", "")
+                    prior_updates.append(content if isinstance(content, str) else " ".join(
+                        part.get("text", "") for part in content or [] if isinstance(part, dict)
+                        and part.get("type") in ("text", "output_text")))
                     continue
                 items.append({"role": item["role"], "content": _content(item.get("content", ""), images)})
             elif kind in ("function_call", "custom_tool_call"):
@@ -267,6 +278,20 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
                                   "output": _content(part.get("content", ""), images)})
                 elif kind not in ("thinking", "redacted_thinking"):
                     items.append({"role": role, "content": _content([part], images)})
+        # Messages represents commentary as assistant text preceding tool_use.
+        before_call = False
+        for item in reversed(items):
+            if item["role"] == "user":
+                break
+            if item["role"] == "assistant":
+                if "call" in item:
+                    before_call = True
+                elif before_call:
+                    prior_updates.append(" ".join(part["text"] for part in item.get("content") or []
+                                                 if isinstance(part, dict) and part.get("type") == "text"))
+            else:
+                before_call = False
+        prior_updates.reverse()
         system = body.get("system", "")
         effort = (body.get("output_config") or {}).get("effort")
         metadata = (body.get("metadata") or {}).get("user_id")
@@ -299,7 +324,7 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
         raise RequestError("No conversation input")
     return Request(api, model, system, items, tools, str(session) if session else None,
                    effort, bool(body.get("stream")), bool(forced or (tools and choice in ("required", "any"))),
-                   forced, parallel, compact, images, native_web_search, body.get("muse_timing") is True)
+                   forced, parallel, compact, images, native_web_search, body.get("muse_timing") is True, prior_updates[-8:])
 
 
 @dataclass

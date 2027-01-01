@@ -1,7 +1,9 @@
 """Muse account routing and native conversation reuse."""
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -74,6 +76,52 @@ class Conversation:
     items: tuple
     last_sequence: int | None
     submitted_tokens: int
+    commentary_hashes: tuple = ()
+
+
+class ProgressUpdates:
+    """Keep the novel parts of progress updates within one user turn."""
+
+    def __init__(self, history, hashes=()):
+        self.recent = list(hashes)
+        self.sentences = []
+        for previous in history:
+            self.take(previous)
+
+    def take(self, update):
+        if not update or not update.strip():
+            return ""
+        if len(update) > 2000 or "://" in update or "```" in update:
+            return update
+        fresh = []
+        skipped_recap = False
+        for sentence in re.split(r"(?<=[.!?。！？])\s+|[\r\n]+", update.strip()):
+            if skipped_recap and re.match(r"^I(?:['’]ll| will) ", sentence, re.I):
+                sentence = re.sub(r",\s+then\s+.+$", ".", sentence, flags=re.I)
+            normalized = " ".join(re.findall(r"[^\W_]+", sentence.lower()))
+            digest = hashlib.sha256(normalized.encode()).hexdigest()
+            if not normalized:
+                continue
+            if digest in self.recent:
+                skipped_recap = True
+                continue
+            words = set(normalized.split())
+            # A single status change can be the point of a long update.
+            status = {"failed", "passed", "succeeded", "blocked", "fixed", "finished",
+                      "completed", "started", "no", "not", "now", "still", "ready"}
+            literals = re.findall(r"`[^`]+`", sentence)
+            if (len(words) >= 8 and not re.search(r"[0-9/\\]", sentence)
+                    and any(len(old) >= 8 and literals == previous_literals
+                            and not (words ^ old) & status
+                            and len(words & old) >= .85 * max(len(words), len(old))
+                            for old, previous_literals in self.sentences)):
+                skipped_recap = True
+                continue
+            self.recent.append(digest)
+            self.recent = self.recent[-24:]
+            self.sentences.append((words, literals))
+            fresh.append(sentence.strip())
+        return " ".join(fresh)
 
 
 def last_sequence(thread):
@@ -252,6 +300,12 @@ class Gateway:
             thread = new_thread()
         submitted = count(prompt)
         read_prefix = previous.submitted_tokens if previous and thread is previous.thread else 0
+        continuing = (previous and previous.prefix == prefix
+                      and items[:len(previous.items)] == previous.items
+                      and all(i["role"] != "user" for i in request.items[len(previous.items):]))
+        updates = ProgressUpdates(request.prior_updates, previous.commentary_hashes if continuing else ())
+        published = {}
+
         def validated(text):
             try:
                 validate(text, request)
@@ -267,7 +321,6 @@ class Gateway:
             timing["sends"] += 1
             handle = thread.turn(prompt, timeout=self.timeout, images=request.images,
                                  finish_when=finish)
-            published = set()
             for event in handle.stream():
                 if (not request.compact and not request.final_only and event.type == "message.completed"
                         and not getattr(event, "push", False)):
@@ -275,8 +328,9 @@ class Gateway:
                     if parsed and isinstance(parsed.get("commentary"), str):
                         update = parsed["commentary"]
                         if update and update not in published:
-                            on_commentary(update)
-                            published.add(update)
+                            published[update] = updates.take(update)
+                            if published[update]:
+                                on_commentary(published[update])
             result = handle.wait()
             stages = getattr(handle, "timings", {})
             elapsed = (time.perf_counter() - start) * 1000
@@ -303,6 +357,9 @@ class Gateway:
                 submitted += count(prompt)
                 read_prefix = 0
                 continue
+            if outcome.commentary:
+                raw = outcome.commentary
+                outcome.commentary = published[raw] if raw in published else updates.take(raw)
             if request.native_web_search:
                 outcome.add_web_sources(getattr(result, "web_sources", []))
             account.turns += 1
@@ -317,6 +374,7 @@ class Gateway:
                         if seq is not None:
                             self._conversations[scope] = Conversation(
                                 account, thread, prefix, items + tuple(canonical(i) for i in
-                                    transcript_output(outcome, request.api)), seq, read_prefix + submitted)
+                                    transcript_output(outcome, request.api)), seq, read_prefix + submitted,
+                                tuple(updates.recent))
             # Native Muse does not expose exact per-turn billing tokens.
             return outcome, count(request.prompt()), count(result.final_response)
