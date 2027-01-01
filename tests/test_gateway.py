@@ -251,6 +251,22 @@ class GatewayTests(unittest.TestCase):
         body["messages"].append({"role": "user", "content": "Check again"})
         self.assertEqual(normalize(body, "messages").prior_updates, [])
 
+    def test_recovery_bounds_recent_bulk_results(self):
+        gateway, client = self.gateway()
+        client.replies[:] = ["Checking.", ACTION]
+        items = [{"role": "user", "content": "Inspect the disk"}]
+        for key in ("one", "two"):
+            items.extend([{"type": "custom_tool_call", "name": "exec", "call_id": key,
+                           "input": "text(await tools.exec_command({cmd:'pwd'}));"},
+                          {"type": "custom_tool_call_output", "call_id": key,
+                           "output": [{"type": "input_text", "text": key + "start" + "x"*41000 + key + "end"}]}])
+        gateway.run(normalize(dict(TASK, input=items), "responses"))
+        original, retry = client.prompts
+        self.assertGreater(len(original), 82000)
+        self.assertLess(len(retry), 22000)
+        for marker in ("onestart", "oneend", "twostart", "twoend", "Inspect the disk"):
+            self.assertIn(marker, retry)
+
     def test_recovery_and_native_prefix_reuse(self):
         gateway, client = self.gateway()
         client.replies[:] = ["I'll inspect the disk.", ACTION, FINAL]

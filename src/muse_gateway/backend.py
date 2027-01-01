@@ -345,15 +345,23 @@ class Gateway:
                 if attempt:
                     raise RequestError("Muse did not return a valid caller action or explicit outcome", 502)
                 thread = new_thread()
-                # Keep the recent actual results, dropping only oversized old tool
-                # output at record boundaries in the recovery transcript.
+                # Bound even the newest command batches on a rejected turn.
+                # Keep the original transcript intact for normal prefix matching.
                 recovery = list(request.items)
-                for index, item in enumerate(recovery[:-12]):
-                    if item.get("role") == "tool" and len(canonical(item)) > 16000:
-                        recovery[index] = dict(item, output="[Earlier tool output omitted in recovery]")
-                prompt = request.prompt(correction=True) if recovery == request.items else (
-                    request.prompt(correction=True).split("[Caller transcript]\n", 1)[0]
-                    + "[Caller transcript]\n" + canonical(recovery))
+                remaining = 20000
+                for index in reversed(range(len(recovery))):
+                    item = recovery[index]
+                    if item.get("role") != "tool":
+                        continue
+                    output = item.get("output", "")
+                    text = output if isinstance(output, str) else canonical(output)
+                    limit = min(8000, remaining)
+                    remaining -= min(len(text), limit)
+                    if len(text) > limit:
+                        half = limit // 2
+                        excerpt = text[:half] + "[Tool output abbreviated. Request specific lines if needed.]"
+                        recovery[index] = dict(item, output=excerpt + text[len(text) - half:])
+                prompt = request.prompt(recovery, correction=True)
                 submitted += count(prompt)
                 read_prefix = 0
                 continue
