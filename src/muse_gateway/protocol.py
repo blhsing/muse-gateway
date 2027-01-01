@@ -49,7 +49,7 @@ def recent_inspections(items):
     returned = set()
     count_reads = 0
     for item in reversed(items):
-        if item.get("role") == "user":
+        if item.get("role") in ("user", "delegation"):
             break
         if item.get("role") == "tool":
             returned.add(item.get("id"))
@@ -146,13 +146,14 @@ class Request:
                            "Return only the summary.")
         elif self.tools or self.native_web_search:
             last = next((item for item in reversed(self.items)
-                         if item.get("role") in ("user", "assistant", "tool")), {})
-            opening = last.get("role") == "user" and '<codex_internal_context source="goal">' not in str(last.get("content"))
+                         if item.get("role") in ("user", "assistant", "tool", "delegation")), {})
+            opening = last.get("role") in ("user", "delegation") and '<codex_internal_context source="goal">' not in str(last.get("content"))
             progress = (
                 "For the first tool call of this new user request, start the JSON object with a required commentary field. In one short sentence in your own words, acknowledge the user's specific goal and name the first step. Do this before reporting findings, even for a routine first read. Then include tool_calls in that same object. If answering directly, omit commentary. " if opening else
-                "Usually omit commentary. When useful, include one short commentary sentence specific to "
-                "the immediately following tool call and what it will establish. Skip routine reads, retries "
-                "and polls unless something changed. Never repeat a diagnosis, status or plan from earlier updates. "
+                "Before an edit or validation step, or when a new finding or failure changes the plan, "
+                "start the JSON object with a commentary field. Write one short sentence about the new fact "
+                "or purpose and the immediately following tool call. Skip routine reads, retries and polls "
+                "when there is nothing new. Never repeat a diagnosis, status or plan. Put the completed answer in final only. "
             )
             instruction = (
                 "You are the inference backend for the caller. Return exactly one JSON object. "
@@ -321,6 +322,18 @@ def normalize(body, api, headers=None, compact=False, checkpoint_token=None):
                               "namespace": item.get("namespace"), "id": item["call_id"],
                               "arguments": arguments}})
             elif kind in ("function_call_output", "custom_tool_call_output"):
+                output = item.get("output", "")
+                if (kind == "function_call_output" and not item.get("call_id")
+                        and item.get("name", "send_message_to_thread") == "send_message_to_thread"
+                        and item.get("namespace", "codex_app") == "codex_app"
+                        and isinstance(output, str) and output.strip().startswith("<codex_delegation>")
+                        and "<source_thread_id>" in output and "<input>" in output
+                        and output.strip().endswith("</codex_delegation>")):
+                    items.append({"role": "delegation", "content": output})
+                    prior_updates.clear()
+                    continue
+                if not item.get("call_id"):
+                    raise RequestError("Tool output requires a call_id")
                 items.append({"role": "tool", "id": item["call_id"], "output": item.get("output", "")})
             elif kind in ("compaction", "compaction_summary"):
                 encoded = item.get("encrypted_content", "")

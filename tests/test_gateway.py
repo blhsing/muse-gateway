@@ -234,6 +234,21 @@ class GatewayTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(invalid, request)
 
+    def test_codex_thread_message_starts_new_progress(self):
+        resume = {"type": "function_call_output", "namespace": "codex_app", "name": "send_message_to_thread",
+                  "output": "<codex_delegation><source_thread_id>abc</source_thread_id>"
+                            "<input>Resume the edit</input></codex_delegation>"}
+        body = dict(TASK, input=[{"role": "assistant", "phase": "commentary", "content": "Earlier"}, resume])
+        request = normalize(body, "responses")
+        self.assertEqual(request.prior_updates, [])
+        self.assertIn("in your own words", request.prompt())
+        self.assertEqual(request.items[-1]["role"], "delegation")
+        resume["call_id"] = "paired"
+        request = normalize(body, "responses")
+        self.assertEqual(request.items[-1]["role"], "tool")
+        self.assertIn("Before an edit or validation", request.prompt())
+        self.assertNotIn("in your own words", request.prompt())
+
     def test_progress_follows_tools_without_repeating_the_diagnosis(self):
         gateway, client = self.gateway()
         finding = "I found that the draft uses a different key from the active account."

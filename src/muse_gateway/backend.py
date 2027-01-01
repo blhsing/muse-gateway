@@ -302,7 +302,7 @@ class Gateway:
         read_prefix = previous.submitted_tokens if previous and thread is previous.thread else 0
         continuing = (previous and previous.prefix == prefix
                       and items[:len(previous.items)] == previous.items
-                      and all(i["role"] != "user" for i in request.items[len(previous.items):]))
+                      and all(i["role"] not in ("user", "delegation") for i in request.items[len(previous.items):]))
         updates = ProgressUpdates(request.prior_updates, previous.commentary_hashes if continuing else ())
         published = {}
 
