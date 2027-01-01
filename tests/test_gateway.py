@@ -210,6 +210,17 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(action.commentary, "Checking the disk.")
         self.assertEqual(len(action.calls), 1)
 
+    def test_patch_with_missing_outer_call_brace(self):
+        request = normalize(TASK, "responses")
+        program = ("const patch = String.raw\x60*** Begin Patch\n*** Update File: demo.js\n@@\n-a\n+b\n"
+                   "*** End Patch\x60;\ntext(await tools.apply_patch(patch));")
+        broken = '{"tool_calls":[{"name":"exec","arguments":{"input":' + json.dumps(program) + '}]}'
+        self.assertEqual(validate(broken, request).calls[0]["arguments"]["input"], program)
+        for invalid in (broken + " extra", broken.replace("End Patch", "unfinished"),
+                        broken.replace("exec", "unknown"), broken.replace("+b", "+${expression}")):
+            with self.assertRaises(ValueError):
+                validate(invalid, request)
+
     def test_progress_follows_tools_without_repeating_the_diagnosis(self):
         gateway, client = self.gateway()
         finding = "I found that the draft uses a different key from the active account."

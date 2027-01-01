@@ -157,8 +157,8 @@ class Request:
             instruction = (
                 "You are the inference backend for the caller. Return exactly one JSON object. "
                 "If further work is needed, return {\"tool_calls\":[{\"name\":\"listed name\","
-                "\"arguments\":{}}]}. For custom tools, provide the complete input string in "
-                "arguments.input. For a JavaScript exec tool use its offered code API, not bare shell text. "
+                "\"arguments\":{}}]}. For custom tools use the flat form "
+                "{\"tool_calls\":[{\"name\":\"exec\",\"input\":\"<complete JavaScript>\"}]} with the offered name. For a JavaScript exec tool use its offered code API, not bare shell text. "
                 "The caller executes tools; do not perform caller work in your own workspace. "
                 "Use actual tool results to choose the next action. "
                 f"{progress}Put the answer in final only. "
@@ -440,6 +440,37 @@ def envelope(text):
     return obj if isinstance(obj, dict) else None
 
 
+def _recover_patch(text):
+    # Only the outer call delimiter may be missing. Never alter program text.
+    text = text.strip()
+    if not text.endswith('"}]}'):
+        return None
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate key")
+        return result
+
+    try:
+        obj = json.loads(text[:-2] + "}" + text[-2:], object_pairs_hook=unique)
+    except ValueError:
+        return None
+    calls = obj.get("tool_calls") if isinstance(obj, dict) else None
+    if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+        return None
+    call = calls[0]
+    args = call.get("arguments")
+    if len(call) != 2 or call.get("name") != "exec" or not isinstance(args, dict) or len(args) != 1:
+        return None
+    program = args.get("input")
+    if (isinstance(program, str) and program.startswith("const patch = String.raw\x60*** Begin Patch\n")
+            and program.endswith("\n*** End Patch\x60;\ntext(await tools.apply_patch(patch));")
+            and program.count("\x60") == 2 and "${" not in program):
+        return obj
+    return None
+
+
 def validate(text, request):
     if request.compact:
         if not text.strip() or len(text) > 32000:
@@ -452,6 +483,8 @@ def validate(text, request):
     ):
         return Outcome(text=text)
     obj = envelope(text)
+    if obj is None and any(t.name == "exec" and t.custom for t in request.tools):
+        obj = _recover_patch(text)
     if obj is None or not isinstance(obj.get("commentary", ""), str):
         raise ValueError("Missing explicit action or outcome")
     commentary = "" if request.final_only else obj.get("commentary", "")
