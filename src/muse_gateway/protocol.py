@@ -84,16 +84,23 @@ class Request:
                            "decisions, exact completed tool actions, actual results and remaining work. "
                            "Return only the summary.")
         elif self.tools or self.native_web_search:
+            last = next((item for item in reversed(self.items)
+                         if item.get("role") in ("user", "assistant", "tool")), {})
+            opening = last.get("role") == "user" and '<codex_internal_context source="goal">' not in str(last.get("content"))
+            progress = (
+                "For the first tool call of this new user request, start the JSON object with a required commentary field. In one short sentence in your own words, acknowledge the user's specific goal and name the first step. Do this before reporting findings, even for a routine first read. Then include tool_calls in that same object. If answering directly, omit commentary. " if opening else
+                "Usually omit commentary. When useful, include one short commentary sentence specific to "
+                "the immediately following tool call and what it will establish. Skip routine reads, retries "
+                "and polls unless something changed. Never repeat a diagnosis, status or plan from earlier updates. "
+            )
             instruction = (
                 "You are the inference backend for the caller. Return exactly one JSON object. "
                 "If further work is needed, return {\"tool_calls\":[{\"name\":\"listed name\","
                 "\"arguments\":{}}]}. For custom tools, provide the complete input string in "
                 "arguments.input. For a JavaScript exec tool use its offered code API, not bare shell text. "
                 "The caller executes tools; do not perform caller work in your own workspace. "
-                "Use actual tool results to choose the next action. Usually omit commentary. When useful, "
-                "include one short commentary sentence specific to the immediately following tool call "
-                "and what it will establish. Skip routine reads, retries and polls unless something changed. "
-                "Never repeat a diagnosis, status or plan from earlier updates. Put the answer in final only. "
+                "Use actual tool results to choose the next action. "
+                f"{progress}Put the answer in final only. "
                 "A progress announcement alone is not a final outcome. "
                 "Once answered, completed with evidence, or blocked by a concrete dependency, return "
                 "{\"outcome\":\"answered|completed|blocked\",\"final\":\"user-facing result\"}, "
@@ -111,7 +118,7 @@ class Request:
                             "Present actual sources as external links and preserve the required response format.")
         if correction:
             instruction += " The previous reply failed validation. Return a valid action or explicit outcome now."
-        prefix = self.prefix() + "\n" if items is None else ""
+        prefix = self.prefix() + "\n" if items is None or correction else ""
         return instruction + "\n" + prefix + "[Caller transcript]\n" + canonical(transcript)
 
 

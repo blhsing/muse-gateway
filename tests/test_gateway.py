@@ -277,6 +277,9 @@ class GatewayTests(unittest.TestCase):
                            "output": [{"type": "input_text", "text": key + "start" + "x"*41000 + key + "end"}]}])
         gateway.run(normalize(dict(TASK, input=items), "responses"))
         original, retry = client.prompts
+        self.assertIn(normalize(TASK, "responses").prefix(), retry)
+        self.assertNotIn("in your own words", retry)
+        self.assertIn("in your own words", normalize(TASK, "responses").prompt())
         self.assertGreater(len(original), 82000)
         self.assertLess(len(retry), 22000)
         for marker in ("onestart", "oneend", "twostart", "twoend", "Inspect the disk"):
