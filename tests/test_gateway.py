@@ -251,6 +251,21 @@ class GatewayTests(unittest.TestCase):
         body["messages"].append({"role": "user", "content": "Check again"})
         self.assertEqual(normalize(body, "messages").prior_updates, [])
 
+    def test_native_refusal_ends_turn_without_resubmitting(self):
+        for reply in (
+            "Sorry, I can\u2019t help you with this request right now. Is there anything else I can help you with?",
+            "Sorry, I can't help you with this request at the moment. Is there anything else I can help you with?",
+        ):
+            gateway, client = self.gateway()
+            client.replies[:] = [reply]
+            request = normalize(TASK, "responses")
+            outcome, _, _ = gateway.run(request)
+            self.assertEqual(outcome.text, reply)
+            self.assertFalse(outcome.calls)
+            self.assertEqual(len(client.prompts), 1)
+            with self.assertRaises(ValueError):
+                validate(reply + " Checking.", request)
+
     def test_recovery_bounds_recent_bulk_results(self):
         gateway, client = self.gateway()
         client.replies[:] = ["Checking.", ACTION]

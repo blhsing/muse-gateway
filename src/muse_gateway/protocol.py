@@ -368,6 +368,12 @@ def validate(text, request):
         if not text.strip() or len(text) > 32000:
             raise ValueError("Empty reply")
         return Outcome(text=text)
+    # A native refusal is a complete response outside the JSON protocol.
+    if text.strip().replace("\u2019", "'") in (
+        "Sorry, I can't help you with this request right now. Is there anything else I can help you with?",
+        "Sorry, I can't help you with this request at the moment. Is there anything else I can help you with?",
+    ):
+        return Outcome(text=text)
     obj = envelope(text)
     if obj is None or not isinstance(obj.get("commentary", ""), str):
         raise ValueError("Missing explicit action or outcome")
