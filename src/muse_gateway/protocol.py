@@ -65,8 +65,12 @@ class Request:
     images: list = field(default_factory=list)
     native_web_search: bool = False
 
+    @property
+    def final_only(self):
+        return not (self.compact or self.tools or self.native_web_search)
+
     def prefix(self):
-        return canonical({"protocol": 1, "system": self.system,
+        return canonical({"protocol": 2 if self.final_only else 1, "system": self.system,
                           "tools": [vars(t) for t in self.tools],
                           "required": self.required, "forced": self.forced,
                           "parallel": self.parallel, "native_web_search": self.native_web_search})
@@ -91,7 +95,12 @@ class Request:
                 "choosing one outcome. Follow the provided tool choice and tool schemas."
             )
         else:
-            instruction = "Answer the caller's latest message using the supplied conversation."
+            instruction = (
+                "This is a self-contained inference request. No tools, memory, or workspace actions. "
+                'Return only one JSON object: {"outcome":"answered","final":"<complete answer>"}. '
+                "Put the caller's exact requested output inside the final string, escaping JSON as needed. "
+                "Use outcome blocked only for a concrete blocker. Do not send progress updates."
+            )
         if self.native_web_search and not self.compact:
             instruction += (" You may use your native web-search tool for public web research. "
                             "Present actual sources as external links and preserve the required response format.")
@@ -324,14 +333,14 @@ def envelope(text):
 
 
 def validate(text, request):
-    if (not request.tools and not request.native_web_search) or request.compact:
-        if not text.strip() or (request.compact and len(text) > 32000):
+    if request.compact:
+        if not text.strip() or len(text) > 32000:
             raise ValueError("Empty reply")
         return Outcome(text=text)
     obj = envelope(text)
     if obj is None or not isinstance(obj.get("commentary", ""), str):
         raise ValueError("Missing explicit action or outcome")
-    commentary = obj.get("commentary", "")
+    commentary = "" if request.final_only else obj.get("commentary", "")
     if set(obj) <= {"tool_calls", "tool_call", "commentary"}:
         calls = obj.get("tool_calls", [obj["tool_call"]] if "tool_call" in obj else None)
         if not isinstance(calls, list) or not calls or (not request.parallel and len(calls) != 1):

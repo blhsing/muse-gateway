@@ -182,7 +182,8 @@ class Gateway:
             handle = thread.turn(prompt, timeout=self.timeout, images=request.images)
             published = set()
             for event in handle.stream():
-                if not request.compact and event.type == "message.completed" and not getattr(event, "push", False):
+                if (not request.compact and not request.final_only and event.type == "message.completed"
+                        and not getattr(event, "push", False)):
                     parsed = envelope(event.text)
                     if parsed and isinstance(parsed.get("commentary"), str):
                         update = parsed["commentary"]

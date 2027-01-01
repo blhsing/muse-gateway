@@ -125,6 +125,24 @@ class GatewayTests(unittest.TestCase):
                                   "tools": [{"type": "web_search_20250305", "name": "web_search"}]},
                                  "messages").native_web_search)
 
+    def test_tool_free_inference_requires_a_final_outcome(self):
+        for api, body in (("messages", {"messages": [{"role": "user", "content": "Classify"}]}),
+                          ("responses", {"input": "Classify"})):
+            with self.subTest(api=api):
+                request = normalize(body, api)
+                gateway, client = self.gateway()
+                payload = '[{"action":"skip"}]'
+                client.replies[:] = ["Checking now.", json.dumps(
+                    {"outcome": "answered", "final": payload, "commentary": "Interim"})]
+                updates = []
+                result, _, _ = gateway.run(request, updates.append)
+                self.assertEqual(result.text, payload)
+                self.assertFalse(result.commentary)
+                self.assertEqual(updates, [])
+                self.assertEqual(len(client.threads), 2)
+                with self.assertRaises(ValueError):
+                    validate(ACTION, request)
+
     def test_progress_and_malformed_tool_are_rejected(self):
         request = normalize(TASK, "responses")
         for text in ("I'll scan C: once.", '{"tool_calls":[{"name":"exec","arguments":{"input":"rg x"}]}',
