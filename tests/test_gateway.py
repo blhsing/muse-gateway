@@ -123,6 +123,19 @@ class GatewayTests(unittest.TestCase):
         gateway.close()
         self.assertFalse(any(t.is_alive() for t in gateway._warmers))
 
+    def test_matching_effort_keeps_eligible_sticky_profile(self):
+        gateway, _ = self.gateway("a", "b")
+        a, b = gateway.accounts
+        a.client.usage, b.client.usage = 45, 15
+        a.client.effort = b.client.effort = "high"
+        scope = ("responses", "sticky")
+        gateway._sticky[scope] = a
+        for _ in range(4):
+            selected, lease = gateway._pick(scope, set(), "high")
+            lease.release()
+            self.assertIs(selected, a)
+        self.assertFalse(a.client.patches or b.client.patches)
+
     def test_matching_effort_then_lru(self):
         gateway, first = self.gateway("a", "b", "c")
         a, b, c = gateway.accounts
