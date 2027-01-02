@@ -93,6 +93,25 @@ class ProgressUpdates:
             return ""
         if len(update) > 2000 or "://" in update or "```" in update:
             return update
+        # Caller-required pre-tool text (for example a structured audit
+        # summary emitted before a final tool call) travels in the
+        # commentary field. Preserve its Markdown structure instead of
+        # collapsing it into one progress sentence, and drop an outer
+        # bold wrapper around the whole block.
+        if "\n" in update.strip() and re.search(
+                r"(?m)^\s*(?:#{1,6}\s|[-*]\s|\d+[.)]\s|\*\*[^*]+\*\*\s*$)", update):
+            text = update.strip()
+            while (len(text) > 4 and text.startswith("**") and text.endswith("**")
+                    and "\n" in text[2:-2]
+                    and not text[2:].lstrip().startswith("**")):
+                text = text[2:-2].strip()
+            normalized = " ".join(re.findall(r"[^\W_]+", text.lower()))
+            digest = hashlib.sha256(normalized.encode()).hexdigest()
+            if digest in self.recent:
+                return ""
+            self.recent.append(digest)
+            self.recent = self.recent[-24:]
+            return text
         fresh = []
         skipped_recap = False
         for sentence in re.split(r"(?<=[.!?。！？])\s+|[\r\n]+", update.strip()):

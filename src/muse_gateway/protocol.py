@@ -155,6 +155,13 @@ class Request:
                 "or purpose and the immediately following tool call. Skip routine reads, retries and polls "
                 "when there is nothing new. Never repeat a diagnosis, status or plan. Put the completed answer in final only. "
             )
+            progress += (
+                "If the caller's instructions require specific text before a tool call "
+                "(for example a structured summary), put that text in commentary exactly "
+                "as required, preserving its line breaks and Markdown; the one-sentence "
+                "limit applies only to your own progress updates. Never wrap such text "
+                "in bold markers. "
+            )
             instruction = (
                 "You are the inference backend for the caller. Return exactly one JSON object. "
                 "If further work is needed, return {\"tool_calls\":[{\"name\":\"listed name\","

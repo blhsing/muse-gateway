@@ -287,6 +287,9 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(updates.take("The image import started."), "The image import started.")
         self.assertTrue(updates.take("There are 3 failed tests."))
         self.assertTrue(updates.take("There are 2 failed tests."))
+        summary = "### Email 1\n\n**Summary**\n- First point.\n- Second point."
+        self.assertEqual(updates.take("**" + summary + "**"), summary)
+        self.assertFalse(updates.take(summary))
         body["messages"].append({"role": "user", "content": "Check again"})
         self.assertEqual(normalize(body, "messages").prior_updates, [])
 
