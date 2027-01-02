@@ -303,13 +303,13 @@ dependencies = [
 requires-dist = [
     { name = "filelock", specifier = ">=3.16,<4" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
-    { name = "muse-sdk", git = "https://github.com/blhsing/muse-sdk.git?rev=774302fd7b5023ce7248fe8d52176af812b79e22" },
+    { name = "muse-sdk", git = "https://github.com/blhsing/muse-sdk.git?rev=67634024e8fef0ef2562e9c8ef5bcbc3a44a1749" },
 ]
 
 [[package]]
 name = "muse-sdk"
 version = "0.1.0"
-source = { git = "https://github.com/blhsing/muse-sdk.git?rev=774302fd7b5023ce7248fe8d52176af812b79e22#774302fd7b5023ce7248fe8d52176af812b79e22" }
+source = { git = "https://github.com/blhsing/muse-sdk.git?rev=67634024e8fef0ef2562e9c8ef5bcbc3a44a1749#67634024e8fef0ef2562e9c8ef5bcbc3a44a1749" }
 dependencies = [
     { name = "curl-cffi" },
     { name = "noiseprotocol" },

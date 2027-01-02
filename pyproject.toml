@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 dependencies = [
-    "muse-sdk @ git+https://github.com/blhsing/muse-sdk.git@774302fd7b5023ce7248fe8d52176af812b79e22",
+    "muse-sdk @ git+https://github.com/blhsing/muse-sdk.git@67634024e8fef0ef2562e9c8ef5bcbc3a44a1749",
     "jsonschema>=4.23,<5",
     "filelock>=3.16,<4",
 ]
