@@ -12,7 +12,8 @@ from muse_sdk import MuseClient
 from muse_sdk.errors import GatewayError
 from jsonschema import ValidationError
 
-from .protocol import RequestError, bounded_results, canonical, count, envelope, transcript_output, validate
+from .protocol import (PROMPT_TOKEN_BUDGET, RequestError, bounded_results, canonical, count,
+                       envelope, transcript_output, validate)
 
 log = logging.getLogger(__name__)
 
@@ -309,7 +310,7 @@ class Gateway:
                 and previous.prefix == prefix and items[:len(previous.items)] == previous.items
                 and len(items) > len(previous.items)):
             delta = request.prompt(request.items[len(previous.items):])
-            if previous.submitted_tokens + count(delta) <= 120_000:
+            if previous.submitted_tokens + count(delta) <= PROMPT_TOKEN_BUDGET:
                 try:
                     if sequence(previous.thread) == previous.last_sequence:
                         thread, prompt = previous.thread, delta

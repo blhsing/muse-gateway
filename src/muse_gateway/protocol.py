@@ -15,6 +15,12 @@ from muse_sdk import REASONING_EFFORTS as EFFORTS
 
 MODEL = "muse-spark-1.3"
 CONTEXT = 1_048_576
+# Replay history verbatim until the estimated prompt approaches the full
+# context, leaving room for the tool protocol and the reply. The caller
+# auto-compacts at 1,000,000 tokens, so this is a backstop near the limit.
+PROMPT_TOKEN_BUDGET = 950_000
+TOOL_OUTPUT_CHAR_BUDGET = 3_600_000
+TOOL_OUTPUT_CHAR_CAP = 2_800_000
 
 
 class RequestError(ValueError):
@@ -187,8 +193,8 @@ class Request:
             reads = recent_inspections(self.items)
             if reads >= 3:
                 instruction += f"There have been {reads} consecutive completed inspection calls. Reuse the evidence already collected. For a requested implementation, make and validate a scoped edit once the location is known. If a fact is still missing, read only that specific detail. "
-            if items is None and len(canonical(transcript)) > (160000 if reads >= 3 else 1048576 * 2 // 5):
-                transcript = bounded_results(transcript, 180000, 140000)
+            if items is None and count(transcript) > PROMPT_TOKEN_BUDGET:
+                transcript = bounded_results(transcript, TOOL_OUTPUT_CHAR_BUDGET, TOOL_OUTPUT_CHAR_CAP)
         if self.native_web_search and not self.compact:
             instruction += (" You may use your native web-search tool for public web research. "
                             "Present actual sources as external links and preserve the required response format.")

@@ -318,9 +318,20 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("3 consecutive completed inspection", request.prompt(items[-1:]))
         self.assertNotIn("test-password", request.prompt())
         self.assertIn("Fix the bug", request.prompt())
-        self.assertIn("abbreviated", request.prompt())
+        self.assertNotIn("abbreviated", request.prompt())
+        self.assertIn("x" * 75000, request.prompt())
         items.append({"role": "user", "content": "Next task"})
         self.assertNotIn("consecutive completed inspection", normalize(dict(TASK, input=items), "responses").prompt())
+
+    def test_full_context_history_is_replayed_verbatim(self):
+        items = [{"role": "user", "content": "Fix the bug."},
+                 {"type": "custom_tool_call", "name": "exec", "call_id": "big",
+                  "input": "text(await tools.exec_command({cmd:'Get-Content file'}));"},
+                 {"type": "custom_tool_call_output", "call_id": "big",
+                  "output": "begin-marker" + "y" * 1_000_000 + "end-marker"}]
+        prompt = normalize(dict(TASK, input=items), "responses").prompt()
+        self.assertIn("begin-marker" + "y" * 1_000_000 + "end-marker", prompt)
+        self.assertNotIn("abbreviated", prompt)
 
     def test_recovery_bounds_recent_bulk_results(self):
         gateway, client = self.gateway()
