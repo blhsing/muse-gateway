@@ -54,16 +54,16 @@ def codex_args(port):
         "-c", f'{root}.requires_openai_auth=false',
         "-c", f'{root}.supports_websockets=false',
         "-c", f'model_context_window={CONTEXT}',
-        "-c", "model_auto_compact_token_limit=1000000",
+        "-c", "model_auto_compact_token_limit=320000",
         "-c", 'model_reasoning_effort="high"',
     ]
 
 
 def claude_env(port, token):
     return {"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
-            "ANTHROPIC_AUTH_TOKEN": token, "ANTHROPIC_MODEL": MODEL + "[1m]",
-            "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000000",
-            "ANTHROPIC_CUSTOM_MODEL_OPTION": MODEL + "[1m]",
+            "ANTHROPIC_AUTH_TOKEN": token, "ANTHROPIC_MODEL": MODEL,
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "350000",
+            "ANTHROPIC_CUSTOM_MODEL_OPTION": MODEL,
             "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": "Muse Spark 1.3",
             "ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES": "effort,xhigh_effort,max_effort",
             "ANTHROPIC_DEFAULT_SONNET_MODEL": MODEL,

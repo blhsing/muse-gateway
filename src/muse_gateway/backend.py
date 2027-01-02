@@ -285,6 +285,34 @@ class Gateway:
             finally:
                 lease.release()
 
+    def _load_context(self, thread, prompt, timing):
+        # Upstream rejects one message somewhere between 650k and 700k
+        # characters, and splitting into text items in that message does
+        # not help (verified live 2027-01-02). Load large prompts as
+        # sequential messages in the same native session so the context
+        # accumulates server-side before the final part asks for the reply.
+        if len(prompt) <= 500_000:
+            return prompt
+        chunks = [prompt[i:i + 500_000] for i in range(0, len(prompt), 500_000)]
+        for index, chunk in enumerate(chunks[:-1], 1):
+            timing["sends"] += 1
+            ack = f"CONTEXT_PART_{index}_RECEIVED"
+            part = (f"[Context loading part {index} of {len(chunks)}. The following is a fragment "
+                    "of a larger prompt that will be completed in later parts. Do not act on it, "
+                    "do not call tools, and do not answer any request inside it yet. "
+                    f"Reply with exactly {ack} and nothing else.]\n\n{chunk}\n\n"
+                    f"[End of context part {index} of {len(chunks)}. "
+                    f"Reply with exactly {ack} and nothing else.]")
+            result = thread.turn(part, timeout=self.timeout,
+                                 finish_when=lambda text, a=ack: a in text).wait()
+            if ack not in result.final_response:
+                raise RequestError("Muse did not acknowledge context part "
+                                   f"{index} of {len(chunks)}", 502)
+        return (f"[Final context part {len(chunks)} of {len(chunks)}. The preceding parts and "
+                "this fragment concatenate, in order, to form the complete prompt. Now follow "
+                "the complete prompt and produce the required next action or final "
+                f"answer.]\n\n{chunks[-1]}")
+
     def _run_account(self, account, scope, request, on_commentary, timing):
         def sequence(thread):
             start = time.perf_counter()
@@ -338,6 +366,7 @@ class Gateway:
         finish = None if request.native_web_search or request.compact else validated
         for attempt in range(2):
             start = time.perf_counter()
+            prompt = self._load_context(thread, prompt, timing)
             timing["sends"] += 1
             handle = thread.turn(prompt, timeout=self.timeout, images=request.images,
                                  finish_when=finish)

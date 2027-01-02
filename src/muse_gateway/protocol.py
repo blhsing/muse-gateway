@@ -14,13 +14,13 @@ from cryptography.fernet import Fernet, InvalidToken
 from muse_sdk import REASONING_EFFORTS as EFFORTS
 
 MODEL = "muse-spark-1.3"
-CONTEXT = 1_048_576
+CONTEXT = 350_000  # native model.get catalog, verified 2027-01-02
 # Replay history verbatim until the estimated prompt approaches the full
 # context, leaving room for the tool protocol and the reply. The caller
-# auto-compacts at 1,000,000 tokens, so this is a backstop near the limit.
-PROMPT_TOKEN_BUDGET = 950_000
-TOOL_OUTPUT_CHAR_BUDGET = 3_600_000
-TOOL_OUTPUT_CHAR_CAP = 2_800_000
+# auto-compacts at 320,000 tokens, so this is a backstop near the limit.
+PROMPT_TOKEN_BUDGET = 300_000
+TOOL_OUTPUT_CHAR_BUDGET = 1_200_000
+TOOL_OUTPUT_CHAR_CAP = 900_000
 
 
 class RequestError(ValueError):
